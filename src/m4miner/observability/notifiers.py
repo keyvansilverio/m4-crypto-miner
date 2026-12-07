@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
+import subprocess  # nosec B404
 import sys
 import time
 from abc import ABC, abstractmethod
@@ -48,6 +50,52 @@ class MacOSNotifier(Notifier):
                 logger.debug("osascript notification failed: %s", stderr.decode(errors="ignore"))
         except (FileNotFoundError, OSError, TimeoutError) as exc:
             logger.debug("macOS notification error: %s", exc)
+
+
+class WindowsToastNotifier(Notifier):
+    """Native Windows 11 Toast notification via argv-safe PowerShell + env vars."""
+
+    _PS_SCRIPT = (
+        "$t=[System.Security.SecurityElement]::Escape($env:M4_TOAST_TITLE);"
+        "$m=[System.Security.SecurityElement]::Escape($env:M4_TOAST_MSG);"
+        "[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, "
+        "ContentType = WindowsRuntime] > $null;"
+        "$xml=[Windows.UI.Notifications.ToastNotificationManager]::GetTemplateContent("
+        "[Windows.UI.Notifications.ToastTemplateType]::ToastText02);"
+        "$nodes=$xml.GetElementsByTagName('text');"
+        "$nodes.Item(0).AppendChild($xml.CreateTextNode($t)) > $null;"
+        "$nodes.Item(1).AppendChild($xml.CreateTextNode($m)) > $null;"
+        "$toast=[Windows.UI.Notifications.ToastNotification]::new($xml);"
+        "[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier("
+        "'CryptoMiner').Show($toast)"
+    )
+
+    async def send(self, title: str, message: str, severity: str = "info") -> None:
+        if sys.platform != "win32":
+            return
+        env = dict(os.environ)
+        env["M4_TOAST_TITLE"] = f"[{severity.upper()}] {title}"
+        env["M4_TOAST_MSG"] = message
+        creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                "powershell.exe",
+                "-NoProfile",
+                "-NonInteractive",
+                "-WindowStyle",
+                "Hidden",
+                "-Command",
+                self._PS_SCRIPT,
+                env=env,
+                creationflags=creationflags,
+                stdout=asyncio.subprocess.DEVNULL,
+                stderr=asyncio.subprocess.PIPE,
+            )
+            _, stderr = await asyncio.wait_for(proc.communicate(), timeout=5.0)
+            if proc.returncode != 0:
+                logger.debug("Windows toast failed: %s", stderr.decode(errors="ignore"))
+        except (FileNotFoundError, OSError, TimeoutError) as exc:
+            logger.debug("Windows toast error: %s", exc)
 
 
 class TelegramNotifier(Notifier):

@@ -55,20 +55,35 @@
 
 ---
 
-## 5. Exact Observed Verification Results
+## 5. Windows 11 / AOKZOE A1 Pro & Hub-Satellite Security Architecture
+
+- **Hub & Satellite Trust Boundary:**
+  - **Hub (`mac_mini_m4`, `:8787`):** Retains sole possession of `BINANCE_API_KEY` / `BINANCE_API_SECRET` (strict Read-Only) and executes all unMineable pool polling and Binance deposit reconciliation. Polls Satellite nodes via `SatellitePoller` (`httpx.AsyncClient`, bounded `2.0s` timeout, graceful offline fallback preserving `last_seen_at`).
+  - **Satellite (`aokzoe_a1_pro`, `:8788`, `CryptoMiner.exe`):** Runs `ROLE=satellite` with `BinanceClient` explicitly disabled (`cli.py` sets `binance=None` and `Orchestrator.preflight()`/`reconcile_payouts()` short-circuit without calling Binance or Pool APIs). Exposes only `/health/live` and `/telemetry` authenticated with `X-Node-Token` (`secrets.compare_digest`), wrapped in `BodySizeLimitMiddleware` (`1 MiB`), `RateLimitMiddleware`, and `SecurityHeadersMiddleware` (`script-src 'self'`).
+- **Windows 11 STRIDE Controls:**
+  - **Spoofing:** `X-Node-Token` constant-time header verification (`401` on missing/invalid, `503` if unconfigured) paired with `windows/scripts/firewall_satellite.ps1` restricting inbound TCP `8788` to `-Profile Private -RemoteAddress LocalSubnet` (never `RemoteAddress Any` or Public profiles).
+  - **Tampering & CI Supply Chain:** `.github/workflows/build-windows-exe.yml` enforces `permissions: contents: read` at workflow & job scopes and pins **all** actions (`actions/checkout`, `actions/setup-python`, `actions/upload-artifact`) to full 40-char commit SHAs. `RyzenAdjController` enforces strict integer bounds (`stapm/fast/slow` `[8000, 54000] mW`, `tctl_c` `[60, 100] °C`, rejecting booleans) and argv-safe `create_subprocess_exec` (`shell=False`).
+  - **Information Disclosure (DPAPI / `keyring`):** `SecretManager` resolves `NODE_TOKEN` / `XMRIG_API_TOKEN` from Windows Credential Manager (DPAPI-encrypted user vault via `keyring`) before environment / `.env`, with `SecretRedactingFilter` masking `X-Node-Token` headers in logs. If run headless in Session 0 where DPAPI user vault is unavailable, `get_windows_credential()` degrades safely to `None` and falls back to ACL-restricted `.env`.
+  - **Denial of Service & Battery Safety:** `WindowsTelemetryProvider` polls `GetSystemPowerStatus` and transitions `ThermalController` to `PAUSED_BATTERY` whenever AC power is lost, pausing both CPU (`XMRigAdapter`) and iGPU (`SRBMinerAdapter` on `127.0.0.1:21550`) until AC is restored. Thermal hysteresis throttles at `88 °C` (`4` threads, `18W` STAPM) and pauses at `93 °C` (`75 °C` resume).
+  - **Elevation of Privilege & HVCI:** `windows/packaging/app.manifest` and `CryptoMiner.spec` enforce `requestedExecutionLevel level="requireAdministrator"` (`uac_admin=True`, `upx=False`) for `SeLockMemoryPrivilege` (Huge Pages) and `RyzenAdj`. `windows/packaging/CryptoMinerTask.xml` uses `InteractiveToken` + `HighestAvailable` + `DisallowStartIfOnBatteries=true`. When Windows 11 Memory Integrity (HVCI) blocks `WinRing0` MSR writes, `run_windows_preflight` logs a non-fatal advisory and falls back to `--no-msr` (`msr_recommended=false`). Defender exclusions in `setup_windows.ps1` are strictly scoped to `$InstallDir` (e.g., `C:\CryptoMiner`).
+
+---
+
+## 6. Exact Observed Verification Results
 
 All checks executed locally against `/Volumes/Keyvan_500GB_m2/m4-crypto-miner`:
 
 | Tool / Gate | Command | Observed Result |
 | :--- | :--- | :--- |
-| **Pytest QA Suite** | `.venv/bin/pytest -v` | **47 passed**, 0 failed |
+| **Pytest QA Suite** | `.venv/bin/pytest -v` | **74 passed**, 0 failed |
 | **Ruff Linter** | `.venv/bin/ruff check src tests` | **All checks passed!** (0 errors) |
-| **Bandit SAST** | `.venv/bin/bandit -r src -ll` | **No issues identified** (0 Medium/High across 3,683 LOC) |
+| **Bandit SAST** | `.venv/bin/bandit -r src -ll` | **No issues identified** (0 Medium/High across 5,994 LOC) |
 | **macOS Plists** | `plutil -lint launchd/*.plist macos-widget/Info.plist` | **OK** (3/3 valid) |
+| **Windows Build Spec & CI Gate** | `python3.12 .agents/skills/windows-exe-packager-qa/scripts/verify_win_build_spec.py --spec windows/packaging/CryptoMiner.spec --manifest windows/packaging/app.manifest --task-xml windows/packaging/CryptoMinerTask.xml --workflow .github/workflows/build-windows-exe.yml --firewall-ps1 windows/scripts/firewall_satellite.ps1` | **`"valid": true`** (5/5 checks passed) |
 | **Terraform Format** | `terraform -chdir=infra/oci/terraform fmt -check` | **Exit 0** (clean) |
 | **Terraform Validate** | `terraform -chdir=infra/oci/terraform validate` | **Success! The configuration is valid.** |
 | **Checkov (Terraform)** | `checkov -d infra/oci/terraform --compact --quiet` | **Passed: 11, Failed: 0, Skipped: 1** (`CKV_OCI_9`) |
-| **Checkov (CI/CD)** | `checkov -d .github/workflows --compact --quiet` | **Passed: 83, Failed: 0, Skipped: 0** |
+| **Checkov (CI/CD)** | `checkov -d .github/workflows --compact --quiet` | **Passed: 134, Failed: 0, Skipped: 0** |
 | **Trivy Config (IaC)** | `trivy config infra --severity HIGH,CRITICAL` | **0 misconfigurations** (`control-plane.Dockerfile`: 0, `oci/terraform`: 0) |
 | **Trivy FS Scan** | `trivy fs --scanners vuln,misconfig,secret --skip-dirs .venv --skip-dirs infra/oci/terraform/.terraform --severity HIGH,CRITICAL .` | **0 vulnerabilities, 0 misconfigurations, 0 secrets** |
-| **Consolidated Gate** | `./scripts/security-audit.sh` | **PASS: 14 \| FAIL: 0 \| SKIP: 0** |
+| **Consolidated Gate** | `./scripts/security-audit.sh --strict` | **PASS: 15 \| FAIL: 0 \| SKIP: 0** |

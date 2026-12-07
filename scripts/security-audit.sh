@@ -99,6 +99,22 @@ else
   record_skip "macOS Plist (plutil -lint)" "plutil not installed"
 fi
 
+# 2b. Windows EXE Packaging, UAC Manifest, Task XML, Firewall & CI Validation
+WIN_SPEC_VALIDATOR="${ROOT_DIR}/.agents/skills/windows-exe-packager-qa/scripts/verify_win_build_spec.py"
+if [[ -f "${WIN_SPEC_VALIDATOR}" ]]; then
+  if PY_WIN_BIN="$(resolve_py_bin python3.12 || resolve_py_bin python)"; then
+    run_step "Windows Build Spec & CI Gate" "${ROOT_DIR}" \
+      "$PY_WIN_BIN" "$WIN_SPEC_VALIDATOR" \
+      --spec windows/packaging/CryptoMiner.spec \
+      --manifest windows/packaging/app.manifest \
+      --task-xml windows/packaging/CryptoMinerTask.xml \
+      --workflow .github/workflows/build-windows-exe.yml \
+      --firewall-ps1 windows/scripts/firewall_satellite.ps1
+  else
+    record_skip "Windows Build Spec & CI Gate" "python3.12 not installed"
+  fi
+fi
+
 # 3. Git Secrets & Sensitive Files Hygiene
 echo ""
 echo "========================================================================"

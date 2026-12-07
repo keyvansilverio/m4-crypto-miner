@@ -9,35 +9,14 @@ import os
 import re
 import sys
 import time
-from abc import ABC, abstractmethod
-from dataclasses import dataclass
+from abc import ABC  # noqa: F401
 from typing import Any
+
+from m4miner.adapters.telemetry.base import HardwareMetrics, TelemetryProvider
 
 logger = logging.getLogger(__name__)
 
 _CPU_SPEED_RE = re.compile(r"CPU_Speed_Limit\s*=\s*(\d+)")
-
-
-@dataclass(slots=True)
-class HardwareMetrics:
-    """Normalized Apple Silicon thermal, power, and load telemetry."""
-
-    cpu_temp_c: float | None = None
-    gpu_temp_c: float | None = None
-    cpu_power_watts: float | None = None
-    gpu_power_watts: float | None = None
-    package_power_watts: float | None = None
-    cpu_speed_limit_pct: int | None = None
-    thermal_throttling: bool = False
-    load_avg_1m: float | None = None
-    source: str = "unknown"
-    timestamp: float = 0.0
-
-    @property
-    def soc_temp_c(self) -> float | None:
-        """Highest available SoC temperature sensor in Celsius."""
-        temps = [t for t in (self.cpu_temp_c, self.gpu_temp_c) if t is not None]
-        return max(temps) if temps else None
 
 
 def _opt_float(value: Any) -> float | None:
@@ -108,14 +87,6 @@ def parse_pmset_therm(output: str) -> tuple[int | None, bool]:
     if "no thermal warning" in lowered:
         return 100, False
     return None, False
-
-
-class TelemetryProvider(ABC):
-    """Abstract provider of host thermal and power metrics."""
-
-    @abstractmethod
-    async def read(self) -> HardwareMetrics:
-        """Collect a single telemetry sample."""
 
 
 class MacmonTelemetryProvider(TelemetryProvider):

@@ -29,9 +29,19 @@ dev = [
     "bandit>=1.7",
     "httpx>=0.27",
 ]
+windows = [
+    "psutil>=6.0",
+    "keyring>=25.0",
+    "wmi>=1.5.1; sys_platform == 'win32'",
+    "pywin32>=306; sys_platform == 'win32'",
+]
+packaging = [
+    "pyinstaller>=6.10",
+]
 
 [project.scripts]
 m4miner = "m4miner.cli:app"
+cryptominer = "m4miner.cli:app"
 
 [tool.setuptools.packages.find]
 where = ["src"]

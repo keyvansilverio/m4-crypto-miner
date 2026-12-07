@@ -69,7 +69,83 @@ flowchart LR
 - **`src/m4miner/core/`**: SQLite WAL `Ledger`, `ThermalController`, `Scheduler`, and `Orchestrator` (auto-payout balance-drop detection, share-rejection watchdog, exponential backoff).
 - **`src/m4miner/observability/`**: Hardened FastAPI dashboard/control-plane (`BodySizeLimitMiddleware` 1 MiB -> `413`, `RateLimitMiddleware` -> `429`, `CSP` `script-src 'self'`, `HSTS`, `/docs` disabled in production, live SVG charts via `static/dashboard.js`) + macOS/Telegram/Discord notifiers.
 - **`macos-widget/`**: Native SwiftUI Menu Bar popover (`M4MinerWidget.app`) with live `Canvas` sparkline, M4 vitals, payout progress, and Keychain-authenticated pause/resume controls.
+- **`src/m4miner/cluster/` & `src/m4miner/windows/`**: Hub (`:8787`) & Satellite (`:8788`) fleet orchestration, `RyzenAdjController`, `WindowsDisplayController`, `run_windows_preflight`, `WindowsTelemetryProvider` (LibreHardwareMonitor WMI + `GetSystemPowerStatus`), and `SRBMinerAdapter` for Radeon 780M iGPU.
+- **`windows/`**: PyInstaller `--onefile` build spec (`windows/packaging/CryptoMiner.spec`), UAC `requireAdministrator` manifest (`app.manifest`), Task Scheduler XML (`CryptoMinerTask.xml`), and PowerShell deployment/firewall scripts (`windows/scripts/`).
 - **`infra/`**: Hardened OCI Always Free Terraform (`infra/oci/terraform/`), multi-stage non-root Docker + Caddy TLS stack (`infra/docker/`, `infra/compose/`), and client-side encrypted ledger backup (`infra/oci/backup-ledger.sh`).
+
+---
+
+## Hub & Satellite Fleet Architecture (Mac Mini M4 + AOKZOE A1 Pro)
+
+The system supports a multi-node **Hub & Satellite** topology across macOS and Windows 11 while keeping all exchange credentials and payout reconciliation strictly centralized on the Hub:
+
+```mermaid
+flowchart LR
+    subgraph WIN["AOKZOE A1 Pro (Windows 11 Satellite - CryptoMiner.exe)"]
+        XMRIG_W["XMRig (rx/0, 8T)"]
+        SRB["SRBMiner-MULTI (--disable-cpu)<br/>Radeon 780M iGPU (:21550)"]
+        RYZEN["RyzenAdj TDP Guard<br/>25W STAPM / 85°C Tctl"]
+        SAT_API["Satellite FastAPI (:8788)<br/>GET /telemetry (X-Node-Token)"]
+    end
+
+    subgraph MAC["Mac Mini M4 (Hub - mac_mini_m4)"]
+        ORCH_H["Hub Orchestrator + SatellitePoller (2s timeout)"]
+        HUB_UI["Hub Dashboard (:8787)<br/>/api/cluster + Fleet Table"]
+        BINANCE_H["Binance Wallet SAPI<br/>(Centralized Read-Only Only)"]
+    end
+
+    ORCH_H -->|"LAN HTTP + X-Node-Token (TCP 8788 Private)"| SAT_API
+    ORCH_H --> BINANCE_H
+    ORCH_H --> HUB_UI
+```
+
+- **Hub (`ROLE=hub`, `WORKER_NAME=mac_mini_m4`, port `8787`):** Mines locally on Apple Silicon M4, polls unMineable v4 stats/payouts, reconciles TXIDs with Binance Read-Only SAPI, polls Satellite nodes concurrently every cycle (`SatellitePoller`, `2.0s` timeout with graceful offline fallback), persists multi-worker samples in SQLite WAL (`worker_name` indexed), and serves the consolidated fleet dashboard at `http://127.0.0.1:8787`.
+- **Satellite (`ROLE=satellite`, `WORKER_NAME=aokzoe_a1_pro`, port `8788`):** Runs `CryptoMiner.exe` on Windows 11, exposes only `/health/live` and `X-Node-Token`-authenticated `GET /telemetry` (Windows Firewall restricted to `-Profile Private -RemoteAddress LocalSubnet`), and **never** calls Binance SAPI or polls unMineable directly.
+
+---
+
+## Windows 11 / AOKZOE A1 Pro Edition (`CryptoMiner.exe`)
+
+### Ryzen 7 7840U & Radeon 780M Optimization
+- **CPU RandomX (`rx/0`):** Configures `8` threads (`max_threads_hint: 50`) to match the 7840U's 8 physical Zen 4 cores and 16 MB shared L3 cache (`2 MB L3/thread`), with `cpu_only`, `dual_hybrid` (XMRig + `SRBMiner-MULTI.exe --disable-cpu`), or `alternating` modes in `config/settings.aokzoe.example.yaml`.
+- **TDP & Thermal Envelope (`RyzenAdjController`):** Applies `25000 mW` STAPM / `30000 mW` Fast / `28000 mW` Slow / `85 °C` Tctl in normal mode, throttling down to `18000 mW` STAPM (`4` threads) at `88 °C` and pausing at `93 °C` until cooled to `75 °C`.
+- **AC-Only Battery Guard (`PAUSED_BATTERY`):** Monitors `Win32 GetSystemPowerStatus` and immediately pauses both CPU and iGPU miners if the AOKZOE A1 Pro is unplugged from AC power, automatically resuming once AC is restored.
+- **Huge Pages & HVCI Fallback:** `setup_windows.ps1 -GrantHugePages` assigns `SeLockMemoryPrivilege` for RandomX uplift; `run_windows_preflight` checks Windows 11 Core Isolation (HVCI) and gracefully falls back to `--no-msr` (`msr_recommended=false`) instead of failing startup if WinRing0 is blocked.
+
+### Building `CryptoMiner.exe`
+- **GitHub Actions (`windows-latest`, recommended):** Workflow [`.github/workflows/build-windows-exe.yml`](.github/workflows/build-windows-exe.yml) runs `ruff`, `bandit`, `pytest`, `verify_win_build_spec.py`, builds `dist/CryptoMiner.exe` via PyInstaller (`windows/packaging/CryptoMiner.spec` with UAC `requireAdministrator` manifest `windows/packaging/app.manifest`), smoke-tests `--help`, generates `dist/CryptoMiner.exe.sha256`, and uploads the artifact.
+- **Local Windows 11 PowerShell build:**
+  ```powershell
+  .\windows\scripts\build_exe.ps1
+  ```
+
+### Installing & Running Satellite Mode on AOKZOE A1 Pro
+1. Prepare `C:\CryptoMiner`, `ROLE=satellite`, Huge Pages, and scoped Defender exclusion (elevated PowerShell):
+   ```powershell
+   .\windows\scripts\setup_windows.ps1 -InstallDir C:\CryptoMiner -GrantHugePages -ConfigureDefenderExclusion
+   ```
+2. Register the AC-only, `HighestAvailable` logon task (`windows/packaging/CryptoMinerTask.xml`) and apply the LAN-only firewall rule (`TCP 8788`, `-Profile Private -RemoteAddress LocalSubnet`):
+   ```powershell
+   .\windows\scripts\install_task_scheduler.ps1 -InstallDir C:\CryptoMiner
+   ```
+   *(Note: Task Scheduler with `InteractiveToken` is preferred over NSSM Session 0 services because Session 0 lacks interactive DPAPI Windows Credential Manager access and desktop `PostMessageW` display-off control.)*
+
+### Shared `.env` Configuration (Hub & Satellite)
+Use `.env.example` as the shared template on both hosts (secrets can also live in macOS Keychain or Windows Credential Manager via `keyring`):
+```ini
+# Mac Mini M4 (Hub)
+ROLE=hub
+WORKER_NAME=mac_mini_m4
+HUB_PORT=8787
+NODE_TOKEN=<shared-64-hex-token>
+SATELLITE_NODES=http://<AOKZOE_LAN_IP>:8788
+
+# AOKZOE A1 Pro (Satellite)
+ROLE=satellite
+WORKER_NAME=aokzoe_a1_pro
+SATELLITE_PORT=8788
+NODE_TOKEN=<same-shared-64-hex-token>
+```
 
 ---
 

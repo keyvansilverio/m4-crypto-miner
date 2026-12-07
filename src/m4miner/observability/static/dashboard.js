@@ -353,11 +353,78 @@
     }
   }
 
+  function updateClusterPanel(cluster) {
+    if (!cluster) return;
+    const fin = cluster.financial || {};
+    const coin = String(fin.coin || "SOL");
+    setText(
+      "cluster-combined-hs",
+      `${formatNumber(fin.combined_total_hashrate_hs || 0, 1)} H/s`
+    );
+    setText(
+      "cluster-est-daily",
+      `${formatNumber(fin.estimated_daily_coin || 0, 8)} ${coin}`
+    );
+    setText(
+      "cluster-est-monthly",
+      `${formatNumber(fin.estimated_monthly_coin || 0, 8)} ${coin}`
+    );
+
+    const tbody = byId("cluster-nodes-tbody");
+    if (!tbody) return;
+    while (tbody.firstChild) tbody.removeChild(tbody.firstChild);
+
+    const nodes = Array.isArray(cluster.nodes) ? cluster.nodes : [];
+    if (nodes.length === 0) {
+      const tr = document.createElement("tr");
+      const td = document.createElement("td");
+      td.colSpan = 7;
+      td.className = "muted";
+      td.textContent = "No cluster nodes registered yet.";
+      tr.appendChild(td);
+      tbody.appendChild(tr);
+      return;
+    }
+
+    for (const node of nodes) {
+      const tel = node.telemetry || {};
+      const cpuHs = formatNumber(tel.cpu_hashrate_hs || 0, 1);
+      const igpuHs = formatNumber(tel.igpu_hashrate_hs || 0, 1);
+      const tempVal = tel.cpu_temp_c != null ? `${formatNumber(tel.cpu_temp_c, 1)} C` : "N/A";
+      const wattsVal =
+        tel.package_power_watts != null ? `${formatNumber(tel.package_power_watts, 1)} W` : "N/A";
+      let powerLabel = "AC / N/A";
+      if (tel.ac_connected === true) {
+        powerLabel = tel.battery_pct != null ? `AC (${tel.battery_pct}%)` : "AC";
+      } else if (tel.ac_connected === false) {
+        powerLabel = tel.battery_pct != null ? `BATTERY (${tel.battery_pct}%)` : "BATTERY";
+      }
+
+      const tr = document.createElement("tr");
+      const cells = [
+        String(node.worker_name || "-"),
+        `${node.role || "node"} / ${node.platform || "-"}`,
+        `${cpuHs} / ${igpuHs}`,
+        tempVal,
+        wattsVal,
+        powerLabel,
+        String(node.status || (node.online ? "healthy" : "offline")).toUpperCase(),
+      ];
+      for (const val of cells) {
+        const td = document.createElement("td");
+        td.textContent = val;
+        tr.appendChild(td);
+      }
+      tbody.appendChild(tr);
+    }
+  }
+
   async function refreshDashboard() {
     try {
-      const [statusRes, historyRes] = await Promise.all([
+      const [statusRes, historyRes, clusterRes] = await Promise.all([
         fetch("/api/v1/status", { cache: "no-store" }),
         fetch("/api/v1/history?limit=90", { cache: "no-store" }),
+        fetch("/api/cluster", { cache: "no-store" }),
       ]);
       if (statusRes.ok) {
         const data = await statusRes.json();
@@ -417,6 +484,10 @@
         const samples = hist.samples || [];
         renderHashrateSvg(samples);
         renderThermalSvg(samples);
+      }
+      if (clusterRes.ok) {
+        const clusterData = await clusterRes.json();
+        updateClusterPanel(clusterData);
       }
     } catch (_) {
       setText("last-sync", "Sync paused (connection unavailable)");

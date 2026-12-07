@@ -34,18 +34,28 @@ class ProfileConfig(BaseModel):
 
 
 class MinerConfig(BaseModel):
-    """Local miner process configuration (XMRig on Apple Silicon M4)."""
+    """Local miner process configuration (XMRig / SRBMiner multi-platform)."""
 
-    engine: Literal["xmrig", "simulated"] = "xmrig"
+    engine: Literal["xmrig", "srbminer", "simulated"] = "xmrig"
     binary_path: str = "/opt/homebrew/bin/xmrig"
-    threads: int = Field(default=6, ge=1, le=10)
+    threads: int = Field(default=6, ge=1, le=32)
     max_threads_hint: int | None = Field(default=75, ge=10, le=100)
     algorithm: str = "rx/0"
     donate_level: int = Field(default=1, ge=0, le=5)
     http_host: str = "127.0.0.1"
     http_port: int = Field(default=18088, ge=1024, le=65535)
-    worker_name: str = "mac-mini-m4"
+    worker_name: str = "mac_mini_m4"
+    no_msr: bool = False
+    cpu_affinity: str | None = None
     extra_args: list[str] = Field(default_factory=list)
+
+    @field_validator("worker_name")
+    @classmethod
+    def _validate_worker_name(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("worker_name must not be empty")
+        return cleaned
 
     @field_validator("http_host")
     @classmethod
@@ -63,7 +73,7 @@ class ThermalConfig(BaseModel):
     critical_temp_c: float = Field(default=90.0, gt=35.0, le=110.0)
     resume_temp_c: float = Field(default=72.0, gt=20.0, le=95.0)
     max_power_watts: float = Field(default=35.0, ge=5.0, le=100.0)
-    throttled_threads: int = Field(default=4, ge=1, le=10)
+    throttled_threads: int = Field(default=4, ge=1, le=32)
     cooldown_seconds: float = Field(default=60.0, ge=5.0, le=3600.0)
 
     @model_validator(mode="after")
@@ -215,11 +225,61 @@ class OciPushConfig(BaseModel):
         return self
 
 
+class ClusterConfig(BaseModel):
+    """Hub & Satellite cluster topology and networking settings."""
+
+    role: Literal["hub", "satellite", "standalone"] = "hub"
+    hub_port: int = Field(default=8787, ge=1, le=65535)
+    satellite_host: str = "0.0.0.0"  # noqa: S104  # nosec B104
+    satellite_port: int = Field(default=8788, ge=1, le=65535)
+    satellite_nodes: list[str] = Field(default_factory=list)
+    satellite_timeout_seconds: float = Field(default=2.0, ge=0.2, le=15.0)
+
+    @field_validator("satellite_nodes")
+    @classmethod
+    def _validate_satellite_nodes(cls, value: list[str]) -> list[str]:
+        cleaned: list[str] = []
+        for item in value:
+            url = item.strip().rstrip("/")
+            if not url:
+                continue
+            if not (url.startswith("http://") or url.startswith("https://")):
+                raise ValueError(
+                    f"Satellite node URL must start with http:// or https://, got {url!r}"
+                )
+            cleaned.append(url)
+        return cleaned
+
+
+class WindowsHardwareConfig(BaseModel):
+    """Windows 11 / AMD Ryzen 7 7840U + Radeon 780M tuning and safety configuration."""
+
+    mining_mode: Literal["cpu_only", "dual_hybrid", "alternating"] = "cpu_only"
+    ryzenadj_path: str = "ryzenadj.exe"
+    stapm_limit_mw: int = Field(default=25000, ge=10000, le=54000)
+    fast_limit_mw: int = Field(default=30000, ge=10000, le=54000)
+    slow_limit_mw: int = Field(default=28000, ge=10000, le=54000)
+    tctl_temp_c: int = Field(default=85, ge=60, le=100)
+    throttled_stapm_limit_mw: int = Field(default=18000, ge=8000, le=35000)
+    pause_on_battery: bool = True
+    turn_off_display: bool = True
+    prevent_sleep: bool = True
+    require_admin: bool = True
+    enable_huge_pages: bool = True
+    enable_msr_mod: bool = True
+    srbminer_path: str = "SRBMiner-MULTI.exe"
+    igpu_algorithm: str = "autolykos2"
+    igpu_pool_url: str = "stratum+ssl://autolykos.unmineable.com:4444"
+    igpu_api_port: int = Field(default=21550, ge=1024, le=65535)
+    alternating_window_minutes: int = Field(default=60, ge=5, le=1440)
+
+
 class NotificationsConfig(BaseModel):
     """Alerting and deduplication settings."""
 
     cooldown_seconds: float = Field(default=300.0, ge=10.0, le=86400.0)
     macos_enabled: bool = True
+    windows_enabled: bool = True
     telegram_enabled: bool = False
     discord_enabled: bool = False
 
@@ -243,12 +303,34 @@ class EnvSecretsSettings(BaseSettings):
     telegram_chat_id: str | None = Field(default=None, alias="TELEGRAM_CHAT_ID")
     discord_webhook_url: str | None = Field(default=None, alias="DISCORD_WEBHOOK_URL")
     xmrig_api_token: str | None = Field(default=None, alias="XMRIG_API_TOKEN")
+    role: str | None = Field(default=None, alias="ROLE")
+    worker_name: str | None = Field(default=None, alias="WORKER_NAME")
+    hub_port: int | None = Field(default=None, alias="HUB_PORT")
+    satellite_port: int | None = Field(default=None, alias="SATELLITE_PORT")
+    node_token: str | None = Field(default=None, alias="NODE_TOKEN")
+    satellite_nodes: str | None = Field(default=None, alias="SATELLITE_NODES")
+
+    @field_validator("hub_port", "satellite_port", mode="before")
+    @classmethod
+    def _empty_int_to_none(cls, value: Any) -> Any:
+        if isinstance(value, str) and not value.strip():
+            return None
+        return value
+
+    @field_validator("role", "worker_name", "node_token", "satellite_nodes", mode="before")
+    @classmethod
+    def _empty_str_to_none(cls, value: Any) -> Any:
+        if isinstance(value, str) and not value.strip():
+            return None
+        return value
 
 
 class AppSettings(BaseModel):
     """Top-level validated application configuration."""
 
     profile: ProfileConfig = Field(default_factory=ProfileConfig)
+    cluster: ClusterConfig = Field(default_factory=ClusterConfig)
+    windows: WindowsHardwareConfig = Field(default_factory=WindowsHardwareConfig)
     miner: MinerConfig = Field(default_factory=MinerConfig)
     thermal: ThermalConfig = Field(default_factory=ThermalConfig)
     schedule: ScheduleConfig = Field(default_factory=ScheduleConfig)
@@ -313,5 +395,23 @@ def load_settings(
         oci_block = raw_data.setdefault("oci_push", {})
         if isinstance(oci_block, dict):
             oci_block.setdefault("url", env_settings.oci_control_plane_url)
+
+    cluster_block = raw_data.setdefault("cluster", {})
+    if isinstance(cluster_block, dict):
+        if env_settings.role:
+            cluster_block.setdefault("role", env_settings.role.strip().lower())
+        if env_settings.hub_port is not None:
+            cluster_block.setdefault("hub_port", env_settings.hub_port)
+        if env_settings.satellite_port is not None:
+            cluster_block.setdefault("satellite_port", env_settings.satellite_port)
+        if env_settings.satellite_nodes:
+            nodes = [n.strip() for n in env_settings.satellite_nodes.split(",") if n.strip()]
+            if nodes:
+                cluster_block.setdefault("satellite_nodes", nodes)
+
+    if env_settings.worker_name:
+        miner_block = raw_data.setdefault("miner", {})
+        if isinstance(miner_block, dict):
+            miner_block.setdefault("worker_name", env_settings.worker_name.strip())
 
     return AppSettings.model_validate(raw_data)

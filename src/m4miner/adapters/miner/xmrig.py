@@ -5,6 +5,8 @@ from __future__ import annotations
 import asyncio
 import logging
 import secrets
+import subprocess  # nosec B404
+import sys
 import time
 from typing import Any
 
@@ -64,11 +66,18 @@ class XMRigAdapter(MinerAdapter):
         pool_config: PoolConfig,
         api_token: str | None = None,
         http_client: httpx.AsyncClient | None = None,
+        no_msr: bool | None = None,
+        cpu_affinity: str | None = None,
     ) -> None:
         self.miner_config = miner_config
         self.pool_config = pool_config
         self.api_token = api_token or secrets.token_urlsafe(24)
         self.threads = miner_config.threads
+        self._max_threads = max(10, miner_config.threads)
+        self.no_msr = miner_config.no_msr if no_msr is None else no_msr
+        self.cpu_affinity = (
+            miner_config.cpu_affinity if cpu_affinity is None else cpu_affinity
+        )
         self._process: asyncio.subprocess.Process | None = None
         self._paused = False
         self._owns_client = http_client is None
@@ -109,9 +118,22 @@ class XMRigAdapter(MinerAdapter):
             cmd.append("--tls")
         if self.api_token:
             cmd.extend(["--http-access-token", self.api_token])
+        if self.no_msr:
+            cmd.append("--no-msr")
+        if self.cpu_affinity:
+            cmd.extend(["--cpu-affinity", self.cpu_affinity])
         if self.miner_config.extra_args:
             cmd.extend(self.miner_config.extra_args)
         return cmd
+
+    def _spawn_kwargs(self) -> dict[str, Any]:
+        kwargs: dict[str, Any] = {
+            "stdout": asyncio.subprocess.PIPE,
+            "stderr": asyncio.subprocess.PIPE,
+        }
+        if sys.platform == "win32":
+            kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+        return kwargs
 
     def _auth_headers(self) -> dict[str, str]:
         if self.api_token:
@@ -134,8 +156,7 @@ class XMRigAdapter(MinerAdapter):
             )
             self._process = await asyncio.create_subprocess_exec(
                 *cmd,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
+                **self._spawn_kwargs(),
             )
             self._paused = False
 
@@ -189,8 +210,10 @@ class XMRigAdapter(MinerAdapter):
         logger.info("Resumed XMRig hashing via JSON-RPC")
 
     async def set_threads(self, threads: int) -> None:
-        if not 1 <= threads <= 10:
-            raise ValueError(f"threads must be between 1 and 10, got {threads}")
+        if not 1 <= threads <= self._max_threads:
+            raise ValueError(
+                f"threads must be between 1 and {self._max_threads}, got {threads}"
+            )
         if threads == self.threads:
             return
         async with self._lock:
@@ -202,8 +225,7 @@ class XMRigAdapter(MinerAdapter):
                 cmd = self._build_command()
                 self._process = await asyncio.create_subprocess_exec(
                     *cmd,
-                    stdout=asyncio.subprocess.PIPE,
-                    stderr=asyncio.subprocess.PIPE,
+                    **self._spawn_kwargs(),
                 )
                 self._paused = False
 
@@ -278,6 +300,7 @@ class SimulatedMinerAdapter(MinerAdapter):
         hashrate_per_pcore_hs: float = 1050.0,
     ) -> None:
         self.threads = threads
+        self._max_threads = max(10, threads)
         self.algorithm = algorithm
         self.hashrate_per_pcore_hs = hashrate_per_pcore_hs
         self._running = False
@@ -309,8 +332,10 @@ class SimulatedMinerAdapter(MinerAdapter):
         self._paused = False
 
     async def set_threads(self, threads: int) -> None:
-        if not 1 <= threads <= 10:
-            raise ValueError(f"threads must be between 1 and 10, got {threads}")
+        if not 1 <= threads <= self._max_threads:
+            raise ValueError(
+                f"threads must be between 1 and {self._max_threads}, got {threads}"
+            )
         self.threads = threads
 
     async def is_running(self) -> bool:

@@ -66,6 +66,38 @@ CREATE INDEX IF NOT EXISTS idx_audit_recorded_at
 """
 
 
+_MIGRATION_COLUMNS: tuple[tuple[str, str], ...] = (
+    (
+        "worker_name",
+        "ALTER TABLE telemetry_samples ADD COLUMN worker_name TEXT NOT NULL DEFAULT 'mac-mini-m4'",
+    ),
+    (
+        "device_role",
+        "ALTER TABLE telemetry_samples ADD COLUMN device_role TEXT NOT NULL DEFAULT 'hub'",
+    ),
+    (
+        "igpu_hashrate_hs",
+        "ALTER TABLE telemetry_samples ADD COLUMN igpu_hashrate_hs REAL NOT NULL DEFAULT 0.0",
+    ),
+    (
+        "tdp_watts",
+        "ALTER TABLE telemetry_samples ADD COLUMN tdp_watts REAL",
+    ),
+    (
+        "ac_connected",
+        "ALTER TABLE telemetry_samples ADD COLUMN ac_connected INTEGER",
+    ),
+    (
+        "battery_pct",
+        "ALTER TABLE telemetry_samples ADD COLUMN battery_pct INTEGER",
+    ),
+    (
+        "mining_mode",
+        "ALTER TABLE telemetry_samples ADD COLUMN mining_mode TEXT NOT NULL DEFAULT 'cpu_only'",
+    ),
+)
+
+
 class Ledger:
     """Thread-safe SQLite persistence layer for mining telemetry and payout audits."""
 
@@ -91,6 +123,17 @@ class Ledger:
     def _init_schema(self) -> None:
         with self._connect() as conn:
             conn.executescript(_SCHEMA_SQL)
+            existing_cols = {
+                str(row["name"])
+                for row in conn.execute("PRAGMA table_info(telemetry_samples)").fetchall()
+            }
+            for col_name, alter_sql in _MIGRATION_COLUMNS:
+                if col_name not in existing_cols:
+                    conn.execute(alter_sql)
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_telemetry_worker_time "
+                "ON telemetry_samples (worker_name, recorded_at DESC)"
+            )
 
     def record_telemetry(
         self,
@@ -107,13 +150,22 @@ class Ledger:
         rejected_shares: int = 0,
         unpaid_balance: float = 0.0,
         recorded_at: float | None = None,
+        worker_name: str = "mac_mini_m4",
+        device_role: str = "hub",
+        igpu_hashrate_hs: float = 0.0,
+        tdp_watts: float | None = None,
+        ac_connected: bool | None = None,
+        battery_pct: int | None = None,
+        mining_mode: str = "cpu_only",
     ) -> int:
         ts = recorded_at if recorded_at is not None else time.time()
+        combined_hs = hashrate_hs + igpu_hashrate_hs
         efficiency = (
-            hashrate_hs / package_power_watts
+            combined_hs / package_power_watts
             if package_power_watts and package_power_watts > 0.0
             else None
         )
+        ac_int = None if ac_connected is None else int(ac_connected)
         with self._connect() as conn:
             cur = conn.execute(
                 """
@@ -121,8 +173,10 @@ class Ledger:
                     recorded_at, hashrate_hs, threads, cpu_temp_c, gpu_temp_c,
                     package_power_watts, thermal_state, cpu_speed_limit_pct,
                     thermal_throttling, accepted_shares, rejected_shares,
-                    unpaid_balance, efficiency_hs_per_watt
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    unpaid_balance, efficiency_hs_per_watt,
+                    worker_name, device_role, igpu_hashrate_hs, tdp_watts,
+                    ac_connected, battery_pct, mining_mode
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     ts,
@@ -138,9 +192,33 @@ class Ledger:
                     rejected_shares,
                     unpaid_balance,
                     efficiency,
+                    worker_name,
+                    device_role,
+                    igpu_hashrate_hs,
+                    tdp_watts,
+                    ac_int,
+                    battery_pct,
+                    mining_mode,
                 ),
             )
             return int(cur.lastrowid or 0)
+
+    def get_latest_by_worker(self) -> list[dict[str, Any]]:
+        """Return the most recent telemetry sample for each distinct worker_name."""
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT t.*
+                FROM telemetry_samples t
+                INNER JOIN (
+                    SELECT worker_name, MAX(id) AS max_id
+                    FROM telemetry_samples
+                    GROUP BY worker_name
+                ) latest ON t.id = latest.max_id
+                ORDER BY t.recorded_at DESC, t.id DESC
+                """
+            ).fetchall()
+        return [dict(r) for r in rows]
 
     def get_recent_telemetry(
         self, limit: int = 120, *, chronological: bool = False

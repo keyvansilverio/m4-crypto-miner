@@ -1,17 +1,22 @@
-"""macOS Keychain integration, .env fallback, and secret log-redaction filter."""
+"""macOS Keychain / Windows Credential Manager integration, .env fallback, and log redaction."""
 
 from __future__ import annotations
 
+import importlib
 import logging
 import os
 import re
 import subprocess  # nosec B404
 import sys
 from pathlib import Path
+from typing import Any
+
+logger = logging.getLogger(__name__)
 
 _TOKEN_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"(Bearer\s+)[A-Za-z0-9._\-]{8,}", re.IGNORECASE),
     re.compile(r"(X-MBX-APIKEY:\s*)[A-Za-z0-9]{8,}", re.IGNORECASE),
+    re.compile(r"(X-Node-Token:\s*)[^\s'\";,]{6,}", re.IGNORECASE),
     re.compile(r"(bot)\d{6,}:[A-Za-z0-9_\-]{20,}"),
     re.compile(r"(https://discord(?:app)?\.com/api/webhooks/\d+/)[A-Za-z0-9_\-]+"),
     re.compile(
@@ -168,11 +173,61 @@ class SecretManager:
         if self.redacting_filter is not None:
             self.redacting_filter.add_secret(value)
 
+    def _load_keyring(self) -> Any | None:
+        try:
+            return importlib.import_module("keyring")
+        except ImportError:
+            return None
+
+    def get_windows_credential(self, key: str) -> str | None:
+        """Retrieve a secret from Windows Credential Manager via optional keyring."""
+        if sys.platform != "win32":
+            return None
+        kr = self._load_keyring()
+        if kr is None:
+            logger.debug("keyring not installed; skipping Windows Credential Manager lookup")
+            return None
+        try:
+            value = kr.get_password(self.service_name, key)
+        except Exception as exc:
+            # Session 0 / headless services lack interactive DPAPI user vault access
+            logger.debug("Windows Credential Manager lookup failed for %s: %s", key, exc)
+            return None
+        if isinstance(value, str):
+            cleaned = value.strip()
+            if cleaned:
+                if self.redacting_filter is not None:
+                    self.redacting_filter.add_secret(cleaned)
+                return cleaned
+        return None
+
+    def set_windows_credential(self, key: str, value: str) -> None:
+        """Store or update a secret in Windows Credential Manager via optional keyring."""
+        if sys.platform != "win32":
+            raise RuntimeError("Windows Credential Manager is only supported on win32")
+        if not key or not value:
+            raise ValueError("Both key and value must be non-empty")
+        kr = self._load_keyring()
+        if kr is None:
+            raise RuntimeError("keyring package is required for Windows Credential Manager")
+        try:
+            kr.set_password(self.service_name, key, value)
+        except Exception as exc:
+            raise RuntimeError(
+                f"Failed to store key {key!r} in Windows Credential Manager: {exc}"
+            ) from exc
+        if self.redacting_filter is not None:
+            self.redacting_filter.add_secret(value)
+
     def get(self, key: str, default: str | None = None) -> str | None:
-        """Look up a secret in Keychain, then process env, then .env fallback."""
+        """Look up a secret in Keychain / WinCred, then process env, then .env fallback."""
         kc_val = self.get_keychain(key)
         if kc_val is not None:
             return kc_val
+
+        win_val = self.get_windows_credential(key)
+        if win_val is not None:
+            return win_val
 
         env_val = os.environ.get(key)
         if env_val:

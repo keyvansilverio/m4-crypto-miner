@@ -7,16 +7,17 @@ from dataclasses import dataclass
 from datetime import datetime
 from enum import StrEnum
 
-from m4miner.adapters.telemetry.macos import HardwareMetrics
+from m4miner.adapters.telemetry.base import HardwareMetrics
 from m4miner.config import ScheduleConfig, ThermalConfig
 
 
 class ThermalState(StrEnum):
-    """Thermal control state machine states."""
+    """Thermal and AC/battery control state machine states."""
 
     NORMAL = "NORMAL"
     THROTTLED = "THROTTLED"
     PAUSED = "PAUSED"
+    PAUSED_BATTERY = "PAUSED_BATTERY"
     COOLDOWN = "COOLDOWN"
 
 
@@ -31,11 +32,18 @@ class ThermalDecision:
 
 
 class ThermalController:
-    """Hysteresis state machine protecting Apple Silicon M4 from thermal/power overload."""
+    """Hysteresis state machine protecting host from thermal/power overload and battery drain."""
 
-    def __init__(self, config: ThermalConfig, normal_threads: int) -> None:
+    def __init__(
+        self,
+        config: ThermalConfig,
+        normal_threads: int,
+        *,
+        pause_on_battery: bool = True,
+    ) -> None:
         self.config = config
         self.normal_threads = normal_threads
+        self.pause_on_battery = pause_on_battery
         self.state: ThermalState = ThermalState.NORMAL
         self._paused_since: float | None = None
         self._cooldown_until: float | None = None
@@ -43,7 +51,7 @@ class ThermalController:
     def evaluate(
         self, metrics: HardwareMetrics, now: float | None = None
     ) -> ThermalDecision:
-        """Evaluate metrics and update thermal state with hysteresis."""
+        """Evaluate metrics and update thermal/battery state with hysteresis."""
         ts = now if now is not None else time.monotonic()
         temp = metrics.soc_temp_c
         power = metrics.package_power_watts
@@ -54,6 +62,45 @@ class ThermalController:
         over_max_power = power is not None and power >= self.config.max_power_watts
         below_resume_temp = temp is None or temp <= self.config.resume_temp_c
         below_resume_power = power is None or power < (self.config.max_power_watts * 0.9)
+
+        if self.pause_on_battery and metrics.ac_connected is False:
+            self._cooldown_until = None
+            self.state = ThermalState.PAUSED_BATTERY
+            return ThermalDecision(
+                state=self.state,
+                target_threads=self.config.throttled_threads,
+                should_pause=True,
+                reason="AC power disconnected; mining paused on battery",
+            )
+
+        if self.state == ThermalState.PAUSED_BATTERY:
+            if over_critical:
+                self._paused_since = ts
+                self.state = ThermalState.PAUSED
+                return ThermalDecision(
+                    state=self.state,
+                    target_threads=self.config.throttled_threads,
+                    should_pause=True,
+                    reason=(
+                        f"Critical SoC temperature {temp:.1f}C >= "
+                        f"{self.config.critical_temp_c:.1f}C"
+                    ),
+                )
+            if over_max_temp or over_max_power or os_throttled:
+                self.state = ThermalState.THROTTLED
+                return ThermalDecision(
+                    state=self.state,
+                    target_threads=self.config.throttled_threads,
+                    should_pause=False,
+                    reason="AC restored with elevated temperature/power; starting throttled",
+                )
+            self.state = ThermalState.NORMAL
+            return ThermalDecision(
+                state=self.state,
+                target_threads=self.normal_threads,
+                should_pause=False,
+                reason="AC power restored and temperature safe; resuming normal mining",
+            )
 
         if over_critical:
             if self.state != ThermalState.PAUSED:

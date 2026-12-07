@@ -31,12 +31,12 @@ from m4miner.security.secrets import (
 
 def test_miner_threads_bounds() -> None:
     assert MinerConfig(threads=1).threads == 1
-    assert MinerConfig(threads=10).threads == 10
+    assert MinerConfig(threads=32).threads == 32
 
     with pytest.raises(ValidationError):
         MinerConfig(threads=0)
     with pytest.raises(ValidationError):
-        MinerConfig(threads=11)
+        MinerConfig(threads=33)
 
 
 def test_miner_http_host_must_be_loopback() -> None:

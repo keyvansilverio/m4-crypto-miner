@@ -1,0 +1,115 @@
+# Crypto Miner - AOKZOE A1 Pro (Windows 11, Ryzen 7 7840U + Radeon 780M) Satellite Template
+# Copy to config/settings.yaml on Windows 11 and customize pool address / NODE_TOKEN in .env or Credential Manager.
+
+profile:
+  name: aokzoe-a1-pro-satellite
+  dry_run: false
+
+cluster:
+  role: satellite
+  hub_port: 8787
+  satellite_host: 0.0.0.0
+  satellite_port: 8788
+  satellite_nodes: []
+  satellite_timeout_seconds: 2.0
+
+miner:
+  engine: xmrig
+  binary_path: xmrig.exe
+  # Ryzen 7 7840U has 8 physical cores / 16 threads with 16 MB shared L3 cache.
+  # RandomX needs 2 MB L3/thread -> 8 threads on physical cores is optimal.
+  threads: 8
+  max_threads_hint: 50
+  algorithm: rx/0
+  donate_level: 1
+  http_host: 127.0.0.1
+  http_port: 18088
+  worker_name: aokzoe_a1_pro
+  extra_args: []
+
+thermal:
+  poll_interval_seconds: 5.0
+  max_temp_c: 88.0        # Throttle threads & RyzenAdj TDP when Tctl/Tdie reaches 88 C
+  critical_temp_c: 93.0   # Immediately pause mining when Tctl/Tdie reaches 93 C
+  resume_temp_c: 75.0     # Resume once cooled to 75 C
+  max_power_watts: 35.0
+  throttled_threads: 4
+  cooldown_seconds: 60.0
+
+windows:
+  mining_mode: cpu_only   # cpu_only | dual_hybrid | alternating
+  ryzenadj_path: ryzenadj.exe
+  stapm_limit_mw: 25000
+  fast_limit_mw: 30000
+  slow_limit_mw: 28000
+  tctl_temp_c: 85
+  throttled_stapm_limit_mw: 18000
+  pause_on_battery: true
+  turn_off_display: true
+  prevent_sleep: true
+  require_admin: true
+  enable_huge_pages: true
+  enable_msr_mod: true
+  srbminer_path: SRBMiner-MULTI.exe
+  igpu_algorithm: autolykos2
+  igpu_pool_url: stratum+ssl://autolykos.unmineable.com:4444
+  igpu_api_port: 21550
+  alternating_window_minutes: 60
+
+schedule:
+  enabled: false
+  windows:
+    - start: "00:00"
+      end: "23:59"
+  pause_on_high_system_load: true
+  max_system_load_1m: 16.0
+
+pool:
+  # Satellite validates address/coin locally; unMineable & Binance polling are centralized on the Hub.
+  provider: unmineable
+  url: stratum+ssl://rx.unmineable.com:443
+  coin: SOL
+  network: SOL
+  address: "11111111111111111111111111111111"
+  memo: null
+  referral_code: null
+  payout_threshold: 0.05
+  tls: true
+  poll_interval_seconds: 120.0
+
+exchange:
+  # Disabled on Satellite: Hub (mac_mini_m4) performs all Read-Only Binance reconciliation.
+  enabled: false
+  destination: binance
+  base_url: https://api.binance.com
+  require_withdrawals_disabled: true
+  require_read_only: true
+  reconcile_interval_seconds: 300.0
+
+watchdog:
+  max_reject_ratio: 0.20
+  min_shares_for_ratio: 10
+  restart_backoff_initial_seconds: 5.0
+  restart_backoff_max_seconds: 300.0
+  max_consecutive_failures: 10
+
+ledger:
+  db_path: data/m4miner.db
+
+dashboard:
+  enabled: true
+  host: 127.0.0.1
+  port: 8765
+
+oci_push:
+  enabled: false
+  url: "https://control.example.com"
+  push_interval_seconds: 30.0
+  timeout_seconds: 10.0
+
+notifications:
+  cooldown_seconds: 300.0
+  macos_enabled: false
+  windows_enabled: true
+  telegram_enabled: false
+  discord_enabled: false

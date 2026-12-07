@@ -5,109 +5,26 @@ from __future__ import annotations
 import html
 import secrets
 import time
-from collections import defaultdict, deque
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, Response, status
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, status
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from pydantic import BaseModel, Field
-from starlette.middleware.base import BaseHTTPMiddleware
 
+from m4miner.cluster.models import ConsolidatedFinancialSummary
 from m4miner.core.ledger import Ledger
+from m4miner.security.http import (
+    MAX_BODY_BYTES,
+    BodySizeLimitMiddleware,
+    RateLimitMiddleware,
+    SecurityHeadersMiddleware,
+)
 
 if TYPE_CHECKING:
     from m4miner.core.orchestrator import Orchestrator
 
-MAX_BODY_BYTES = 1 * 1024 * 1024  # 1 MiB
 _STATIC_DIR = Path(__file__).resolve().parent / "static"
-
-
-class BodySizeLimitMiddleware(BaseHTTPMiddleware):
-    """Reject HTTP requests larger than max_bytes with HTTP 413."""
-
-    def __init__(self, app: Any, max_bytes: int = MAX_BODY_BYTES) -> None:
-        super().__init__(app)
-        self.max_bytes = max_bytes
-
-    async def dispatch(self, request: Request, call_next: Any) -> Response:
-        content_length = request.headers.get("content-length")
-        if content_length is not None:
-            try:
-                if int(content_length) > self.max_bytes:
-                    return JSONResponse(
-                        status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
-                        content={"detail": "Request body exceeds 1 MiB limit"},
-                    )
-            except ValueError:
-                return JSONResponse(
-                    status_code=status.HTTP_400_BAD_REQUEST,
-                    content={"detail": "Invalid Content-Length header"},
-                )
-
-        body = await request.body()
-        if len(body) > self.max_bytes:
-            return JSONResponse(
-                status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
-                content={"detail": "Request body exceeds 1 MiB limit"},
-            )
-        return await call_next(request)
-
-
-class RateLimitMiddleware(BaseHTTPMiddleware):
-    """Simple per-client sliding-window rate limiter returning HTTP 429 + Retry-After."""
-
-    def __init__(
-        self,
-        app: Any,
-        max_requests: int = 120,
-        window_seconds: float = 60.0,
-    ) -> None:
-        super().__init__(app)
-        self.max_requests = max_requests
-        self.window_seconds = window_seconds
-        self._hits: dict[str, deque[float]] = defaultdict(deque)
-
-    async def dispatch(self, request: Request, call_next: Any) -> Response:
-        if request.url.path == "/health/live":
-            return await call_next(request)
-
-        client_ip = request.client.host if request.client else "unknown"
-        now = time.monotonic()
-        cutoff = now - self.window_seconds
-        bucket = self._hits[client_ip]
-        while bucket and bucket[0] < cutoff:
-            bucket.popleft()
-
-        if len(bucket) >= self.max_requests:
-            retry_after = max(1, int(self.window_seconds - (now - bucket[0])) + 1)
-            return JSONResponse(
-                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                content={"detail": "Rate limit exceeded"},
-                headers={"Retry-After": str(retry_after)},
-            )
-
-        bucket.append(now)
-        return await call_next(request)
-
-
-class SecurityHeadersMiddleware(BaseHTTPMiddleware):
-    """Attach hardened HTTP security headers to every response."""
-
-    async def dispatch(self, request: Request, call_next: Any) -> Response:
-        response = await call_next(request)
-        response.headers["Strict-Transport-Security"] = (
-            "max-age=31536000; includeSubDomains"
-        )
-        response.headers["X-Content-Type-Options"] = "nosniff"
-        response.headers["X-Frame-Options"] = "DENY"
-        response.headers["Content-Security-Policy"] = (
-            "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
-            "img-src 'self' data:; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
-        )
-        response.headers["Cache-Control"] = "no-store"
-        response.headers["Referrer-Policy"] = "no-referrer"
-        return response
 
 
 class TelemetryIngestPayload(BaseModel):
@@ -440,6 +357,37 @@ def _render_dashboard_html(
     <div class="section">
       <div class="topbar" style="margin-bottom: 0.75rem;">
         <div>
+          <h2 style="margin-bottom: 0.2rem;">Cluster Hub &amp; Satellite Fleet</h2>
+          <div class="meta">
+            Combined Hashrate: <strong id="cluster-combined-hs">{hashrate:,.1f} H/s</strong>
+            &nbsp;·&nbsp;
+            Est. Daily: <strong id="cluster-est-daily">{rew_24h:.8f} {coin}</strong>
+            &nbsp;·&nbsp;
+            Est. Monthly: <strong id="cluster-est-monthly">{rew_24h * 30.0:.8f} {coin}</strong>
+          </div>
+        </div>
+      </div>
+      <table>
+        <thead>
+          <tr>
+            <th>Worker</th>
+            <th>Role / OS</th>
+            <th>CPU / iGPU (H/s)</th>
+            <th>Temp (°C)</th>
+            <th>Power (W)</th>
+            <th>AC / Battery</th>
+            <th>Health</th>
+          </tr>
+        </thead>
+        <tbody id="cluster-nodes-tbody">
+          <tr><td colspan="7" class="muted">Loading cluster fleet telemetry...</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="section">
+      <div class="topbar" style="margin-bottom: 0.75rem;">
+        <div>
           <h2 style="margin-bottom: 0.2rem;">unMineable Pool Monitor</h2>
           <div class="meta">
             <span id="unm-meta">{pool_provider} · {coin}/{pool_network} · {addr_masked}</span>
@@ -558,6 +506,7 @@ def create_app(
 
     state_store: dict[str, Any] = {
         "remote_snapshot": None,
+        "remote_snapshots": {},
         "remote_control_command": "run",
         "last_ingest_at": None,
     }
@@ -665,15 +614,138 @@ def create_app(
             "remote_control_command": state_store["remote_control_command"],
         }
 
+    @app.get("/api/cluster")
+    async def api_cluster() -> dict[str, Any]:
+        if orchestrator is not None:
+            return orchestrator.get_cluster_state()
+
+        remote_map: dict[str, dict[str, Any]] = state_store.get("remote_snapshots") or {}
+        nodes: list[dict[str, Any]] = []
+        combined_cpu = 0.0
+        combined_igpu = 0.0
+        latest_pool: dict[str, Any] = {}
+
+        if remote_map:
+            for w_name, snap in remote_map.items():
+                miner = snap.get("miner") or {}
+                igpu = snap.get("igpu_miner") or {}
+                hw = snap.get("hardware") or {}
+                if snap.get("pool"):
+                    latest_pool = snap["pool"]
+                cpu_hs = float(miner.get("hashrate_hs") or 0.0)
+                igpu_hs = float(igpu.get("hashrate_hs") or 0.0)
+                combined_cpu += cpu_hs
+                combined_igpu += igpu_hs
+                thermal_st = str(snap.get("thermal_state") or "NORMAL")
+                if thermal_st == "PAUSED_BATTERY":
+                    health = "paused_battery"
+                elif thermal_st in {"THROTTLED", "COOLDOWN"}:
+                    health = "throttled"
+                elif miner.get("running") and not miner.get("paused"):
+                    health = "healthy"
+                else:
+                    health = "paused"
+                nodes.append(
+                    {
+                        "worker_name": w_name,
+                        "platform": snap.get("platform") or "remote",
+                        "role": snap.get("role") or "node",
+                        "online": True,
+                        "status": health,
+                        "telemetry": {
+                            "worker_name": w_name,
+                            "platform": snap.get("platform") or "remote",
+                            "role": snap.get("role") or "node",
+                            "status": health,
+                            "online": True,
+                            "cpu_temp_c": hw.get("cpu_temp_c"),
+                            "igpu_temp_c": hw.get("igpu_temp_c") or hw.get("gpu_temp_c"),
+                            "package_power_watts": hw.get("package_power_watts"),
+                            "ac_connected": hw.get("ac_connected"),
+                            "battery_pct": hw.get("battery_pct"),
+                            "cpu_hashrate_hs": cpu_hs,
+                            "igpu_hashrate_hs": igpu_hs,
+                            "combined_hashrate_hs": cpu_hs + igpu_hs,
+                            "threads": int(miner.get("threads") or 0),
+                            "mining_mode": snap.get("mining_mode") or "cpu_only",
+                            "thermal_state": thermal_st,
+                        },
+                    }
+                )
+        else:
+            for row in ledger.get_latest_by_worker():
+                cpu_hs = float(row.get("hashrate_hs") or 0.0)
+                igpu_hs = float(row.get("igpu_hashrate_hs") or 0.0)
+                combined_cpu += cpu_hs
+                combined_igpu += igpu_hs
+                nodes.append(
+                    {
+                        "worker_name": row.get("worker_name") or "mac_mini_m4",
+                        "platform": "local",
+                        "role": row.get("device_role") or "hub",
+                        "online": True,
+                        "status": str(row.get("thermal_state") or "NORMAL").lower(),
+                        "telemetry": {
+                            "worker_name": row.get("worker_name") or "mac_mini_m4",
+                            "cpu_temp_c": row.get("cpu_temp_c"),
+                            "igpu_temp_c": row.get("gpu_temp_c"),
+                            "package_power_watts": row.get("package_power_watts"),
+                            "ac_connected": (
+                                None
+                                if row.get("ac_connected") is None
+                                else bool(row["ac_connected"])
+                            ),
+                            "battery_pct": row.get("battery_pct"),
+                            "cpu_hashrate_hs": cpu_hs,
+                            "igpu_hashrate_hs": igpu_hs,
+                            "combined_hashrate_hs": cpu_hs + igpu_hs,
+                            "threads": int(row.get("threads") or 0),
+                            "mining_mode": row.get("mining_mode") or "cpu_only",
+                            "thermal_state": row.get("thermal_state") or "NORMAL",
+                        },
+                    }
+                )
+
+        unpaid = float(latest_pool.get("unpaid_balance") or 0.0)
+        threshold = float(latest_pool.get("payout_threshold") or 0.0)
+        rew_24h = float(latest_pool.get("rewarded_24h") or 0.0)
+        financial = ConsolidatedFinancialSummary(
+            provider=str(latest_pool.get("provider") or "unmineable"),
+            coin=str(latest_pool.get("coin") or "SOL"),
+            network=str(latest_pool.get("network") or "SOL"),
+            unpaid_balance=unpaid,
+            payout_threshold=threshold,
+            payout_progress_pct=(
+                min(100.0, round((unpaid / threshold) * 100.0, 2)) if threshold > 0 else 0.0
+            ),
+            paid_total=float(latest_pool.get("paid_total") or 0.0),
+            rewarded_24h=rew_24h,
+            rewarded_7d=float(latest_pool.get("rewarded_7d") or 0.0),
+            rewarded_30d=float(latest_pool.get("rewarded_30d") or 0.0),
+            estimated_daily_coin=rew_24h,
+            estimated_monthly_coin=round(rew_24h * 30.0, 8),
+            combined_cpu_hashrate_hs=combined_cpu,
+            combined_igpu_hashrate_hs=combined_igpu,
+            combined_total_hashrate_hs=combined_cpu + combined_igpu,
+            recent_payouts=ledger.get_payout_events(limit=10),
+        )
+        return {
+            "role": "control-plane",
+            "nodes": nodes,
+            "financial": financial.model_dump(),
+        }
+
     @app.post("/api/v1/telemetry/ingest", dependencies=[Depends(verify_bearer)])
     async def ingest_telemetry(payload: TelemetryIngestPayload) -> dict[str, Any]:
         snap = dict(payload.snapshot)
         snap["worker"] = payload.worker
         snap["profile"] = payload.profile
         state_store["remote_snapshot"] = snap
+        state_store["remote_snapshots"][payload.worker] = snap
         state_store["last_ingest_at"] = time.time()
 
         miner = snap.get("miner") or {}
+        igpu = snap.get("igpu_miner") or {}
         hw = snap.get("hardware") or {}
         pool = snap.get("pool") or {}
 
@@ -681,7 +753,7 @@ def create_app(
             hashrate_hs=float(miner.get("hashrate_hs") or 0.0),
             threads=int(miner.get("threads") or 0),
             cpu_temp_c=hw.get("cpu_temp_c"),
-            gpu_temp_c=hw.get("gpu_temp_c"),
+            gpu_temp_c=hw.get("igpu_temp_c") or hw.get("gpu_temp_c"),
             package_power_watts=hw.get("package_power_watts"),
             thermal_state=str(snap.get("thermal_state") or "UNKNOWN"),
             cpu_speed_limit_pct=hw.get("cpu_speed_limit_pct"),
@@ -689,6 +761,13 @@ def create_app(
             accepted_shares=int(miner.get("accepted_shares") or 0),
             rejected_shares=int(miner.get("rejected_shares") or 0),
             unpaid_balance=float(pool.get("unpaid_balance") or 0.0),
+            worker_name=payload.worker,
+            device_role=str(snap.get("role") or "node"),
+            igpu_hashrate_hs=float(igpu.get("hashrate_hs") or 0.0),
+            tdp_watts=hw.get("tdp_limit_watts"),
+            ac_connected=hw.get("ac_connected"),
+            battery_pct=hw.get("battery_pct"),
+            mining_mode=str(snap.get("mining_mode") or "cpu_only"),
         )
         return {
             "status": "accepted",

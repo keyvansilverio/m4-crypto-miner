@@ -1,0 +1,93 @@
+name: Build Windows Satellite EXE
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "src/**"
+      - "tests/**"
+      - "windows/**"
+      - "pyproject.toml"
+      - ".github/workflows/build-windows-exe.yml"
+  pull_request:
+    branches: [main]
+    paths:
+      - "src/**"
+      - "tests/**"
+      - "windows/**"
+      - "pyproject.toml"
+      - ".github/workflows/build-windows-exe.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-windows-exe:
+    name: Build & Verify CryptoMiner.exe (Windows 11)
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@42375524e23c412d93fb67b49958b491fce71c38 # v5.4.0
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies (dev, windows, packaging)
+        shell: pwsh
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev,windows,packaging]"
+
+      - name: Run Ruff lint
+        shell: pwsh
+        run: ruff check src tests
+
+      - name: Run Bandit SAST
+        shell: pwsh
+        run: bandit -r src -ll
+
+      - name: Run Pytest suite
+        shell: pwsh
+        run: pytest -v
+
+      - name: Verify Windows build spec, UAC manifest, Task XML & firewall
+        shell: pwsh
+        run: |
+          python .agents/skills/windows-exe-packager-qa/scripts/verify_win_build_spec.py `
+            --spec windows/packaging/CryptoMiner.spec `
+            --manifest windows/packaging/app.manifest `
+            --task-xml windows/packaging/CryptoMinerTask.xml `
+            --workflow .github/workflows/build-windows-exe.yml `
+            --firewall-ps1 windows/scripts/firewall_satellite.ps1
+
+      - name: Build CryptoMiner.exe with PyInstaller
+        shell: pwsh
+        run: pyinstaller windows/packaging/CryptoMiner.spec --noconfirm --clean
+
+      - name: Smoke-test CryptoMiner.exe --help
+        shell: pwsh
+        run: |
+          .\dist\CryptoMiner.exe --help
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Generate SHA-256 checksum
+        shell: pwsh
+        run: |
+          $hash = (Get-FileHash -Path "dist\CryptoMiner.exe" -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  CryptoMiner.exe" | Set-Content -Path "dist\CryptoMiner.exe.sha256" -Encoding ASCII
+          Get-Content "dist\CryptoMiner.exe.sha256"
+
+      - name: Upload CryptoMiner.exe artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: CryptoMiner-windows-x64
+          path: |
+            dist/CryptoMiner.exe
+            dist/CryptoMiner.exe.sha256
+          if-no-files-found: error
+          retention-days: 30
