@@ -118,6 +118,15 @@ class TelemetryIngestPayload(BaseModel):
     snapshot: dict[str, Any] = Field(default_factory=dict)
 
 
+def _safe_https_url(url: Any) -> str | None:
+    if not isinstance(url, str):
+        return None
+    cleaned = url.strip()
+    if cleaned.startswith("https://") and len(cleaned) > 8:
+        return cleaned
+    return None
+
+
 def _render_dashboard_html(
     snapshot: dict[str, Any],
     summary: dict[str, Any],
@@ -148,6 +157,49 @@ def _render_dashboard_html(
     )
     progress_pct = max(0.0, min(100.0, progress_pct))
     coin = html.escape(str(pool.get("coin") or "-"))
+    pool_provider = html.escape(str(pool.get("provider") or "unmineable"))
+    pool_network = html.escape(str(pool.get("network") or coin))
+    addr_masked = html.escape(str(pool.get("address_masked") or "-"))
+    auto_pay_val = pool.get("auto_pay")
+    auto_pay_label = (
+        "AUTO-PAY ON"
+        if auto_pay_val
+        else ("AUTO-PAY OFF" if auto_pay_val is False else "AUTO-PAY --")
+    )
+    fee_val = pool.get("mining_fee_pct")
+    fee_label = f"FEE {float(fee_val):g}%" if fee_val is not None else "FEE --"
+    pool_rep = float(pool.get("reported_hashrate_hs") or 0.0)
+    pool_eff = float(pool.get("effective_hashrate_hs") or 0.0)
+    workers_online = int(pool.get("workers_online") or 0)
+    rew_24h = float(pool.get("rewarded_24h") or 0.0)
+    rew_7d = float(pool.get("rewarded_7d") or 0.0)
+    rew_30d = float(pool.get("rewarded_30d") or 0.0)
+    paid_total = float(pool.get("paid_total") or 0.0)
+    safe_pool_url = _safe_https_url(pool.get("dashboard_url"))
+    pool_link_html = (
+        f'<a class="btn" id="unm-link" href="{html.escape(safe_pool_url)}" '
+        f'target="_blank" rel="noopener noreferrer">Abrir no unMineable ↗</a>'
+        if safe_pool_url
+        else '<a class="btn muted" id="unm-link" href="#" aria-disabled="true">unMineable</a>'
+    )
+    workers_list = pool.get("workers") or []
+    worker_rows_html = ""
+    for w in workers_list:
+        w_name = html.escape(str(w.get("name") or "-"))
+        w_algo = html.escape(str(w.get("algorithm") or "-"))
+        w_status = "ONLINE" if w.get("online", True) else "OFFLINE"
+        w_rhr = f"{float(w.get('reported_hs') or 0.0):,.1f}"
+        w_chr = f"{float(w.get('calculated_hs') or 0.0):,.1f}"
+        w_seen = html.escape(str(w.get("last_seen_ms") or "-"))
+        worker_rows_html += (
+            f"<tr><td>{w_name}</td><td>{w_algo}</td><td>{w_status}</td>"
+            f"<td>{w_rhr}</td><td>{w_chr}</td><td>{w_seen}</td></tr>"
+        )
+    if not worker_rows_html:
+        worker_rows_html = (
+            '<tr><td colspan="6" class="muted">'
+            "Aguardando telemetria de workers da unMineable...</td></tr>"
+        )
     samples = int(summary.get("telemetry_samples") or 0)
 
     temp_str = f"{float(cpu_temp):.1f} °C" if cpu_temp is not None else "N/A"
@@ -298,6 +350,22 @@ def _render_dashboard_html(
     }}
     th {{ color: var(--muted); font-weight: 600; }}
     .muted {{ color: var(--muted); }}
+    .pill {{
+      display: inline-block;
+      border-radius: 999px;
+      padding: 0.2rem 0.65rem;
+      font-size: 0.72rem;
+      font-weight: 700;
+      background: rgba(52, 211, 153, 0.14);
+      color: var(--accent);
+      border: 1px solid rgba(52, 211, 153, 0.25);
+    }}
+    .pill-blue {{
+      background: rgba(56, 189, 248, 0.14);
+      color: var(--blue);
+      border-color: rgba(56, 189, 248, 0.25);
+    }}
+    a.btn {{ text-decoration: none; display: inline-block; }}
     ul.audits {{ list-style: none; padding: 0; margin: 0; display: grid; gap: 0.5rem; }}
     ul.audits li {{ font-size: 0.85rem; color: #cbd5e1; }}
     .audit-sev {{ color: var(--blue); font-weight: 600; font-size: 0.78rem; }}
@@ -367,6 +435,60 @@ def _render_dashboard_html(
         <svg class="chart" id="chart-thermal"
           viewBox="0 0 600 180" preserveAspectRatio="none"></svg>
       </div>
+    </div>
+
+    <div class="section">
+      <div class="topbar" style="margin-bottom: 0.75rem;">
+        <div>
+          <h2 style="margin-bottom: 0.2rem;">unMineable Pool Monitor</h2>
+          <div class="meta">
+            <span id="unm-meta">{pool_provider} · {coin}/{pool_network} · {addr_masked}</span>
+            &nbsp;
+            <span class="pill" id="unm-autopay">{auto_pay_label}</span>
+            <span class="pill pill-blue" id="unm-fee">{fee_label}</span>
+          </div>
+        </div>
+        <div class="actions">
+          {pool_link_html}
+        </div>
+      </div>
+      <div class="grid" style="margin-bottom: 0.9rem;">
+        <div class="card">
+          <div class="label">Pool Hashrate (Rep / Calc)</div>
+          <div class="val" id="unm-hashrate">{pool_rep:,.1f} / {pool_eff:,.1f} H/s</div>
+          <div class="meta">unMineable v4 calculated</div>
+        </div>
+        <div class="card">
+          <div class="label">Workers Online</div>
+          <div class="val" id="unm-workers-online">{workers_online}</div>
+          <div class="meta">Active RandomX workers</div>
+        </div>
+        <div class="card">
+          <div class="label">Rewarded (24h / 7d / 30d)</div>
+          <div class="val" id="unm-rewarded-24h">{rew_24h:.8f} {coin}</div>
+          <div class="meta" id="unm-rewarded-hist">7d: {rew_7d:.8f} · 30d: {rew_30d:.8f}</div>
+        </div>
+        <div class="card">
+          <div class="label">Total Paid ({coin})</div>
+          <div class="val" id="unm-paid-total">{paid_total:.6f}</div>
+          <div class="meta">Threshold: {threshold:.4f} {coin}</div>
+        </div>
+      </div>
+      <table>
+        <thead>
+          <tr>
+            <th>Worker</th>
+            <th>Algorithm</th>
+            <th>Status</th>
+            <th>Reported (H/s)</th>
+            <th>Calculated (H/s)</th>
+            <th>Last Seen</th>
+          </tr>
+        </thead>
+        <tbody id="unm-workers-tbody">
+          {worker_rows_html}
+        </tbody>
+      </table>
     </div>
 
     <div class="section">

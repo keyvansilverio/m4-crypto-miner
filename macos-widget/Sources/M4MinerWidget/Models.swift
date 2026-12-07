@@ -67,16 +67,32 @@ struct HardwarePayload: Codable, Sendable {
 struct PoolPayload: Codable, Sendable {
     let provider: String?
     let coin: String?
+    let network: String?
+    let reportedHashrateHs: Double?
+    let effectiveHashrateHs: Double?
     let unpaidBalance: Double?
     let payoutThreshold: Double?
     let payoutProgressPct: Double?
+    let workersOnline: Int?
+    let rewarded24h: Double?
+    let autoPay: Bool?
+    let miningFeePct: Double?
+    let dashboardUrl: String?
 
     enum CodingKeys: String, CodingKey {
         case provider
         case coin
+        case network
+        case reportedHashrateHs = "reported_hashrate_hs"
+        case effectiveHashrateHs = "effective_hashrate_hs"
         case unpaidBalance = "unpaid_balance"
         case payoutThreshold = "payout_threshold"
         case payoutProgressPct = "payout_progress_pct"
+        case workersOnline = "workers_online"
+        case rewarded24h = "rewarded_24h"
+        case autoPay = "auto_pay"
+        case miningFeePct = "mining_fee_pct"
+        case dashboardUrl = "dashboard_url"
     }
 }
 

@@ -201,6 +201,92 @@
     setText("chart-thermal-meta", `Temp: ${tStr} | Power: ${wStr}`);
   }
 
+  function safeHttpsUrl(url) {
+    if (typeof url !== "string") return null;
+    const trimmed = url.trim();
+    return trimmed.startsWith("https://") && trimmed.length > 8 ? trimmed : null;
+  }
+
+  function updateUnmineablePanel(pool) {
+    if (!pool) return;
+    const coin = String(pool.coin || "SOL");
+    const net = String(pool.network || coin);
+    const provider = String(pool.provider || "unmineable");
+    const addr = String(pool.address_masked || "-");
+    setText("unm-meta", `${provider} · ${coin}/${net} · ${addr}`);
+
+    if (pool.auto_pay === true) {
+      setText("unm-autopay", "AUTO-PAY ON");
+    } else if (pool.auto_pay === false) {
+      setText("unm-autopay", "AUTO-PAY OFF");
+    } else {
+      setText("unm-autopay", "AUTO-PAY --");
+    }
+
+    setText(
+      "unm-fee",
+      pool.mining_fee_pct != null ? `FEE ${Number(pool.mining_fee_pct)}%` : "FEE --"
+    );
+
+    const rep = Number(pool.reported_hashrate_hs || 0);
+    const eff = Number(pool.effective_hashrate_hs || 0);
+    setText("unm-hashrate", `${formatNumber(rep, 1)} / ${formatNumber(eff, 1)} H/s`);
+    setText("unm-workers-online", String(pool.workers_online || 0));
+
+    setText("unm-rewarded-24h", `${formatNumber(pool.rewarded_24h || 0, 8)} ${coin}`);
+    setText(
+      "unm-rewarded-hist",
+      `7d: ${formatNumber(pool.rewarded_7d || 0, 8)} · 30d: ${formatNumber(pool.rewarded_30d || 0, 8)}`
+    );
+    setText("unm-paid-total", formatNumber(pool.paid_total || 0, 6));
+
+    const link = byId("unm-link");
+    const safeUrl = safeHttpsUrl(pool.dashboard_url);
+    if (link && safeUrl) {
+      link.setAttribute("href", safeUrl);
+      link.setAttribute("target", "_blank");
+      link.setAttribute("rel", "noopener noreferrer");
+      link.classList.remove("muted");
+      link.removeAttribute("aria-disabled");
+      link.textContent = "Abrir no unMineable ↗";
+    }
+
+    const tbody = byId("unm-workers-tbody");
+    if (!tbody) return;
+    while (tbody.firstChild) tbody.removeChild(tbody.firstChild);
+
+    const workers = Array.isArray(pool.workers) ? pool.workers : [];
+    if (workers.length === 0) {
+      const tr = document.createElement("tr");
+      const td = document.createElement("td");
+      td.colSpan = 6;
+      td.className = "muted";
+      td.textContent = "Aguardando telemetria de workers da unMineable...";
+      tr.appendChild(td);
+      tbody.appendChild(tr);
+      return;
+    }
+
+    for (const w of workers) {
+      const tr = document.createElement("tr");
+      const lastSec = w.last_seen_ms ? Number(w.last_seen_ms) / 1000 : null;
+      const cells = [
+        String(w.name || "-"),
+        String(w.algorithm || "-"),
+        w.online ? "ONLINE" : "OFFLINE",
+        formatNumber(w.reported_hs || 0, 1),
+        formatNumber(w.calculated_hs || 0, 1),
+        lastSec ? formatTime(lastSec) : "-",
+      ];
+      for (const val of cells) {
+        const td = document.createElement("td");
+        td.textContent = val;
+        tr.appendChild(td);
+      }
+      tbody.appendChild(tr);
+    }
+  }
+
   function updatePayoutTable(rows) {
     const tbody = byId("payouts-tbody");
     if (!tbody) return;
@@ -321,6 +407,7 @@
           `${Number(miner.accepted_shares || 0)} ok / ${Number(miner.rejected_shares || 0)} rej`
         );
 
+        updateUnmineablePanel(pool);
         updatePayoutTable(data.recent_payouts || []);
         updateAuditFeed(data.recent_audits || []);
         setText("last-sync", `Synced at ${new Date().toLocaleTimeString()}`);

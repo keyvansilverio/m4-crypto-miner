@@ -151,10 +151,24 @@ def test_dashboard_html_escapes_xss(tmp_path: Path) -> None:
             "profile": "p",
             "snapshot": {
                 "pool": {
+                    "provider": "unmineable",
                     "coin": "SOL",
+                    "network": "SOL",
                     "unpaid_balance": 0.025,
                     "payout_threshold": 0.05,
                     "payout_progress_pct": 50.0,
+                    "auto_pay": True,
+                    "mining_fee_pct": 1.0,
+                    "dashboard_url": "javascript:alert(99)",
+                    "workers": [
+                        {
+                            "name": "<b>m4</b>",
+                            "algorithm": "randomx",
+                            "online": True,
+                            "reported_hs": 500.0,
+                            "calculated_hs": 500.0,
+                        }
+                    ],
                 }
             },
         },
@@ -169,7 +183,11 @@ def test_dashboard_html_escapes_xss(tmp_path: Path) -> None:
     assert "&lt;img src=x onerror=alert(2)&gt;" in html_resp.text
     assert "<svg onload=alert(3)>" not in html_resp.text
     assert "&lt;svg onload=alert(3)&gt;" in html_resp.text
+    assert "<b>m4</b>" not in html_resp.text
+    assert "&lt;b&gt;m4&lt;/b&gt;" in html_resp.text
+    assert "javascript:alert(99)" not in html_resp.text
     assert "50.0%" in html_resp.text
+    assert "unMineable Pool Monitor" in html_resp.text
     assert "Conciliated Payouts" in html_resp.text
     assert 'id="chart-hashrate"' in html_resp.text
     assert 'id="chart-thermal"' in html_resp.text

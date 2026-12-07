@@ -225,6 +225,10 @@ struct PopoverView: View {
         let unpaid = pool?.unpaidBalance ?? 0
         let thresh = pool?.payoutThreshold ?? 0.05
         let pct = pool?.payoutProgressPct ?? (thresh > 0 ? min(100, (unpaid / thresh) * 100) : 0)
+        let poolCalc = pool?.effectiveHashrateHs ?? 0
+        let workersOnline = pool?.workersOnline ?? 0
+        let rew24 = pool?.rewarded24h ?? 0
+        let autoPay = pool?.autoPay
         let lastPayout = store.status?.recentPayouts?.first
 
         return VStack(alignment: .leading, spacing: 8) {
@@ -233,11 +237,19 @@ struct PopoverView: View {
                     .font(.system(size: 10, weight: .semibold))
                     .foregroundStyle(Color.white.opacity(0.55))
                 Spacer()
+                if let autoPay {
+                    Text(autoPay ? "AUTO-PAY" : "MANUAL")
+                        .font(.system(size: 9, weight: .bold))
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(Color.white.opacity(0.08), in: Capsule())
+                        .foregroundStyle(Color.white.opacity(0.75))
+                }
                 Text(String(format: "%.1f%%", pct))
                     .font(.system(size: 11, weight: .bold))
                     .foregroundStyle(Color(red: 0.20, green: 0.83, blue: 0.60))
             }
-            Text(String(format: "%.6f / %.4f %@", unpaid, thresh, coin))
+            Text(String(format: "%.8f / %.4f %@", unpaid, thresh, coin))
                 .font(.system(size: 14, weight: .bold))
                 .foregroundStyle(.white)
 
@@ -259,6 +271,19 @@ struct PopoverView: View {
                 }
             }
             .frame(height: 6)
+
+            Text(
+                String(
+                    format: "Pool: %.0f H/s · %d worker(s) · 24h: %.6f %@",
+                    poolCalc,
+                    workersOnline,
+                    rew24,
+                    coin
+                )
+            )
+            .font(.system(size: 11))
+            .foregroundStyle(Color.white.opacity(0.68))
+            .lineLimit(1)
 
             if let payout = lastPayout {
                 Text(
@@ -294,6 +319,18 @@ struct PopoverView: View {
             ) {
                 if let url = URL(string: store.normalizedBaseURL) {
                     NSWorkspace.shared.open(url)
+                }
+            }
+
+            if let rawPoolURL = store.status?.snapshot?.pool?.dashboardUrl,
+               rawPoolURL.hasPrefix("https://"),
+               let poolURL = URL(string: rawPoolURL)
+            {
+                pillButton(
+                    icon: "safari",
+                    title: "Abrir no unMineable"
+                ) {
+                    NSWorkspace.shared.open(poolURL)
                 }
             }
 

@@ -92,6 +92,15 @@ class OrchestratorState:
                 {
                     "provider": ps.provider,
                     "coin": ps.coin,
+                    "network": ps.network or self.settings.pool.network,
+                    "address_masked": (
+                        f"{ps.address[:6]}...{ps.address[-4:]}"
+                        if len(ps.address) > 10
+                        else ps.address
+                    ),
+                    "dashboard_url": ps.dashboard_url,
+                    "auto_pay": ps.auto_pay,
+                    "mining_fee_pct": ps.mining_fee_pct,
                     "reported_hashrate_hs": ps.reported_hashrate_hs,
                     "effective_hashrate_hs": ps.effective_hashrate_hs,
                     "unpaid_balance": ps.unpaid_balance,
@@ -102,7 +111,11 @@ class OrchestratorState:
                         if ps.payout_threshold > 0
                         else 0.0
                     ),
+                    "rewarded_24h": ps.rewarded_24h,
+                    "rewarded_7d": ps.rewarded_7d,
+                    "rewarded_30d": ps.rewarded_30d,
                     "workers_online": ps.workers_online,
+                    "workers": ps.workers,
                 }
                 if ps
                 else None

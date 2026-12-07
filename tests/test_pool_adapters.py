@@ -36,8 +36,37 @@ async def test_unmineable_stats_and_payouts() -> None:
             json={
                 "success": True,
                 "data": {
+                    "balance": "0.0045",
+                    "paid": "0.025",
+                    "mining_fee": "0.75",
+                    "rewarded": {
+                        "past_24h": "0.0012",
+                        "past_7d": "0.0084",
+                        "past_30d": "0.0295",
+                    },
                     "randomx": {"reported_hashrate": 4200, "calculated_hashrate": 4050},
                     "workers": [{"name": "m4", "online": True}],
+                },
+            },
+        )
+    )
+    respx.get("https://api.unmineable.com/v4/account/uuid-123/workers").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "success": True,
+                "data": {
+                    "randomx": {
+                        "workers": [
+                            {
+                                "name": "mac-mini-m4",
+                                "online": True,
+                                "rhr": "4200",
+                                "chr": "4050",
+                                "last": 1700000100000,
+                            }
+                        ]
+                    }
                 },
             },
         )
@@ -70,6 +99,13 @@ async def test_unmineable_stats_and_payouts() -> None:
         assert stats.unpaid_balance == pytest.approx(0.0045)
         assert stats.payout_threshold == pytest.approx(0.001)
         assert stats.workers_online == 1
+        assert stats.mining_fee_pct == pytest.approx(0.75)
+        assert stats.rewarded_24h == pytest.approx(0.0012)
+        assert stats.rewarded_7d == pytest.approx(0.0084)
+        assert stats.rewarded_30d == pytest.approx(0.0295)
+        assert stats.workers[0]["name"] == "mac-mini-m4"
+        assert stats.workers[0]["algorithm"] == "randomx"
+        assert stats.dashboard_url == f"https://unmineable.com/address/{addr}?coin=LTC"
 
         payouts = await adapter.fetch_payouts("LTC", addr)
         assert len(payouts) == 1

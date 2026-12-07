@@ -31,6 +31,14 @@ class PoolStats:
     paid_total: float = 0.0
     payout_threshold: float = 0.0
     workers_online: int = 0
+    network: str | None = None
+    auto_pay: bool | None = None
+    mining_fee_pct: float | None = None
+    rewarded_24h: float = 0.0
+    rewarded_7d: float = 0.0
+    rewarded_30d: float = 0.0
+    workers: list[dict[str, Any]] = field(default_factory=list)
+    dashboard_url: str | None = None
     last_payout_txid: str | None = None
     last_payout_amount: float | None = None
     raw: dict[str, Any] = field(default_factory=dict)
