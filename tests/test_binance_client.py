@@ -116,6 +116,33 @@ async def test_binance_refuses_withdrawals_enabled() -> None:
 
 
 @respx.mock
+async def test_binance_refuses_non_read_only_trade_permissions() -> None:
+    respx.get("https://api.binance.com/sapi/v1/account/apiRestrictions").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "enableReading": True,
+                "enableWithdrawals": False,
+                "enableSpotAndMarginTrading": True,
+                "enableFutures": False,
+            },
+        )
+    )
+    client = BinanceClient(api_key="pub_key_123", api_secret="secret_key_abc")  # noqa: S106
+    try:
+        with pytest.raises(BinanceValidationError, match="strictly Read-Only"):
+            await client.validate_deposit_target(
+                coin="LTC",
+                network="LTC",
+                expected_address="ltc1qbinancevalid",
+                pool_payout_threshold=0.001,
+                require_read_only=True,
+            )
+    finally:
+        await client.aclose()
+
+
+@respx.mock
 async def test_binance_refuses_deposit_disabled_and_dust_exceeding_threshold() -> None:
     _mock_binance_happy_path(deposit_enable=False)
     client = BinanceClient(api_key="pub_key_123", api_secret="secret_key_abc")  # noqa: S106

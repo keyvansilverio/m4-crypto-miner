@@ -225,13 +225,35 @@ def status(
 
     latest = summary.get("latest_telemetry")
     if latest:
+        unpaid = float(latest["unpaid_balance"])
+        threshold = settings.pool.payout_threshold
+        pct = min(100.0, (unpaid / threshold) * 100.0) if threshold > 0 else 0.0
         table.add_row(
             "Last Hashrate",
             f"{latest['hashrate_hs']:.1f} H/s ({latest['threads']} threads)",
         )
         table.add_row("Last Thermal State", str(latest["thermal_state"]))
-        table.add_row("Last Unpaid Balance", f"{latest['unpaid_balance']:.6f} {settings.pool.coin}")
+        table.add_row(
+            "Last Unpaid Balance",
+            f"{unpaid:.6f} / {threshold:.6f} {settings.pool.coin} ({pct:.1f}%)",
+        )
     console.print(table)
+
+    payouts = ledger.get_payout_events(limit=5)
+    if payouts:
+        p_table = Table(title="Recent Conciliated Payouts")
+        p_table.add_column("Coin/Net")
+        p_table.add_column("Amount", justify="right")
+        p_table.add_column("Status")
+        p_table.add_column("TXID")
+        for row in payouts:
+            p_table.add_row(
+                f"{row['coin']}/{row['network']}",
+                f"{float(row['amount']):.6f}",
+                str(row["status"]),
+                str(row["txid"]),
+            )
+        console.print(p_table)
 
 
 @app.command()
@@ -320,6 +342,7 @@ def validate_exchange(
                 expected_memo=settings.pool.memo,
                 pool_payout_threshold=settings.pool.payout_threshold,
                 require_withdrawals_disabled=settings.exchange.require_withdrawals_disabled,
+                require_read_only=settings.exchange.require_read_only,
             )
             console.print(
                 f"[bold green]VALIDATED:[/bold green] {res.coin}/{res.network} "

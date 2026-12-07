@@ -25,10 +25,21 @@ def test_build_pool_credentials_variants() -> None:
         network="LTC",
         address="ltc1qabc",
         memo="12345",
+        referral_code="#abcd-1234",
     )
     user, pwd = build_pool_credentials(unm, "m4-node")
-    assert user == "LTC:ltc1qabc:12345.m4-node"
+    assert user == "LTC:ltc1qabc:12345.m4-node#abcd-1234"
     assert pwd == "x"  # noqa: S105
+
+    sol_unm = PoolConfig(
+        provider="unmineable",
+        coin="SOL",
+        network="SOL",
+        address="7xKp4n2mQwR9tYv8zLp3cVb6nMk2jHg4fDs8aPq1wXyZ",
+        referral_code="m4ref",
+    )
+    s_user, _ = build_pool_credentials(sol_unm, "mac-mini-m4")
+    assert s_user == "SOL:7xKp4n2mQwR9tYv8zLp3cVb6nMk2jHg4fDs8aPq1wXyZ.mac-mini-m4#m4ref"
 
     zerg = PoolConfig(provider="zergpool", coin="LTC", network="LTC", address="ltc1qzerg")
     z_user, z_pwd = build_pool_credentials(zerg, "m4-node")
@@ -140,6 +151,8 @@ async def test_xmrig_set_threads_restarts_when_running(monkeypatch: pytest.Monke
 
     async def fake_exec(*cmd: str, **kwargs: object) -> MagicMock:
         assert "--tls" in cmd
+        assert "--cpu-max-threads-hint" in cmd
+        assert "75" in cmd
         return next(spawned)
 
     monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec)

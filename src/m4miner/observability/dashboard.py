@@ -116,7 +116,11 @@ class TelemetryIngestPayload(BaseModel):
     snapshot: dict[str, Any] = Field(default_factory=dict)
 
 
-def _render_dashboard_html(snapshot: dict[str, Any], summary: dict[str, Any]) -> str:
+def _render_dashboard_html(
+    snapshot: dict[str, Any],
+    summary: dict[str, Any],
+    recent_payouts: list[dict[str, Any]] | None = None,
+) -> str:
     miner = snapshot.get("miner") or {}
     hw = snapshot.get("hardware") or {}
     pool = snapshot.get("pool") or {}
@@ -131,6 +135,13 @@ def _render_dashboard_html(snapshot: dict[str, Any], summary: dict[str, Any]) ->
     cpu_temp = hw.get("cpu_temp_c")
     pkg_watts = hw.get("package_power_watts")
     unpaid = float(pool.get("unpaid_balance") or 0.0)
+    threshold = float(pool.get("payout_threshold") or 0.0)
+    progress_pct = float(
+        pool.get("payout_progress_pct")
+        if pool.get("payout_progress_pct") is not None
+        else (min(100.0, round((unpaid / threshold) * 100.0, 2)) if threshold > 0 else 0.0)
+    )
+    progress_pct = max(0.0, min(100.0, progress_pct))
     coin = html.escape(str(pool.get("coin") or "-"))
     samples = int(summary.get("telemetry_samples") or 0)
 
@@ -141,6 +152,23 @@ def _render_dashboard_html(snapshot: dict[str, Any], summary: dict[str, Any]) ->
         if pkg_watts and float(pkg_watts) > 0
         else "N/A"
     )
+    payout_rows_html = ""
+    for row in recent_payouts or []:
+        r_coin = html.escape(str(row.get("coin") or "-"))
+        r_net = html.escape(str(row.get("network") or "-"))
+        r_amt = f"{float(row.get('amount') or 0.0):.6f}"
+        r_status = html.escape(str(row.get("status") or "-"))
+        r_txid = html.escape(str(row.get("txid") or "-"))
+        r_seen = html.escape(str(row.get("first_seen_at") or "-"))
+        payout_rows_html += (
+            f"<tr><td>{r_coin}/{r_net}</td><td>{r_amt}</td>"
+            f"<td>{r_status}</td><td><code>{r_txid}</code></td><td>{r_seen}</td></tr>"
+        )
+    if not payout_rows_html:
+        payout_rows_html = (
+            '<tr><td colspan="5" style="color:#94a3b8">No conciliated payouts recorded yet.'
+            "</td></tr>"
+        )
 
     return f"""<!DOCTYPE html>
 <html lang="en">
@@ -157,6 +185,7 @@ def _render_dashboard_html(snapshot: dict[str, Any], summary: dict[str, Any]) ->
         margin: 2rem;
       }}
       h1 {{ font-size: 1.5rem; margin-bottom: 0.25rem; }}
+      h2 {{ font-size: 1.1rem; margin-top: 2rem; margin-bottom: 0.75rem; }}
       .sub {{ color: #94a3b8; margin-bottom: 1.5rem; font-size: 0.9rem; }}
       .grid {{
         display: grid;
@@ -171,6 +200,23 @@ def _render_dashboard_html(snapshot: dict[str, Any], summary: dict[str, Any]) ->
       }}
       .label {{ font-size: 0.75rem; text-transform: uppercase; color: #94a3b8; }}
       .val {{ font-size: 1.4rem; font-weight: 700; margin-top: 0.35rem; }}
+      .bar {{ background: #0f172a; border-radius: 6px; height: 8px; margin-top: 0.5rem; }}
+      .bar-fill {{ background: #22c55e; height: 8px; border-radius: 6px; }}
+      table {{
+        width: 100%;
+        border-collapse: collapse;
+        background: #1e293b;
+        border: 1px solid #334155;
+        border-radius: 10px;
+        overflow: hidden;
+      }}
+      th, td {{
+        padding: 0.65rem 0.85rem;
+        text-align: left;
+        border-bottom: 1px solid #334155;
+        font-size: 0.875rem;
+      }}
+      th {{ color: #94a3b8; font-weight: 600; }}
     </style>
   </head>
   <body>
@@ -199,13 +245,29 @@ def _render_dashboard_html(snapshot: dict[str, Any], summary: dict[str, Any]) ->
       </div>
       <div class="card">
         <div class="label">Pool Unpaid ({coin})</div>
-        <div class="val">{unpaid:.6f}</div>
+        <div class="val">{unpaid:.6f} / {threshold:.6f} ({progress_pct:.1f}%)</div>
+        <div class="bar"><div class="bar-fill" style="width: {progress_pct:.1f}%"></div></div>
       </div>
       <div class="card">
         <div class="label">Ledger Samples</div>
         <div class="val">{samples}</div>
       </div>
     </div>
+    <h2>Conciliated Payouts (Pool -> Binance)</h2>
+    <table>
+      <thead>
+        <tr>
+          <th>Coin / Network</th>
+          <th>Amount</th>
+          <th>Status</th>
+          <th>TXID</th>
+          <th>First Seen</th>
+        </tr>
+      </thead>
+      <tbody>
+        {payout_rows_html}
+      </tbody>
+    </table>
 </body>
 </html>"""
 
@@ -325,7 +387,8 @@ def create_app(
     async def dashboard_home() -> HTMLResponse:
         snap = _current_snapshot()
         summary = ledger.get_summary()
-        return HTMLResponse(content=_render_dashboard_html(snap, summary))
+        recent_payouts = ledger.get_payout_events(limit=20)
+        return HTMLResponse(content=_render_dashboard_html(snap, summary, recent_payouts))
 
     @app.get("/api/v1/status")
     async def api_status() -> dict[str, Any]:

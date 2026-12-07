@@ -127,11 +127,32 @@ def test_security_headers_and_sanitized_errors(tmp_path: Path) -> None:
 
 
 def test_dashboard_html_escapes_xss(tmp_path: Path) -> None:
-    client = _make_client(tmp_path)
+    db = Ledger(tmp_path / "api_xss.db")
+    db.upsert_payout_event(
+        txid="<img src=x onerror=alert(2)>",
+        pool_provider="unmineable",
+        coin="SOL",
+        network="SOL",
+        amount=0.055,
+        status="credited",
+        exchange_status_code=1,
+    )
+    client = _make_client(tmp_path, ledger=db)
     headers = {"Authorization": "Bearer test-control-plane-token-32chars-ok"}
     resp = client.post(
         "/api/v1/telemetry/ingest",
-        json={"worker": "<script>alert(1)</script>", "profile": "p", "snapshot": {}},
+        json={
+            "worker": "<script>alert(1)</script>",
+            "profile": "p",
+            "snapshot": {
+                "pool": {
+                    "coin": "SOL",
+                    "unpaid_balance": 0.025,
+                    "payout_threshold": 0.05,
+                    "payout_progress_pct": 50.0,
+                }
+            },
+        },
         headers=headers,
     )
     assert resp.status_code == 200
@@ -139,3 +160,7 @@ def test_dashboard_html_escapes_xss(tmp_path: Path) -> None:
     assert html_resp.status_code == 200
     assert "<script>alert(1)</script>" not in html_resp.text
     assert "&lt;script&gt;alert(1)&lt;/script&gt;" in html_resp.text
+    assert "<img src=x onerror=alert(2)>" not in html_resp.text
+    assert "&lt;img src=x onerror=alert(2)&gt;" in html_resp.text
+    assert "50.0%" in html_resp.text
+    assert "Conciliated Payouts" in html_resp.text

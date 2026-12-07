@@ -21,6 +21,8 @@ def build_pool_credentials(pool: PoolConfig, worker_name: str) -> tuple[str, str
         user = f"{pool.coin}:{pool.address}.{worker_name}"
         if pool.memo:
             user = f"{pool.coin}:{pool.address}:{pool.memo}.{worker_name}"
+        if pool.referral_code:
+            user = f"{user}#{pool.referral_code.lstrip('#')}"
         password = pool.password or "x"
         return user, password
 
@@ -100,6 +102,8 @@ class XMRigAdapter(MinerAdapter):
             "--http-no-restricted",
             "--no-color",
         ]
+        if self.miner_config.max_threads_hint is not None:
+            cmd.extend(["--cpu-max-threads-hint", str(self.miner_config.max_threads_hint)])
         if self.pool_config.tls or self.pool_config.url.startswith("stratum+ssl://"):
             cmd.append("--tls")
         if self.api_token:

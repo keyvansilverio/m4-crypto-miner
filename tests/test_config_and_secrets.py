@@ -87,6 +87,49 @@ def test_xmr_allowed_for_self_custody_and_ltc_allowed_for_binance() -> None:
     assert binance_ltc.pool.coin == "LTC"
 
 
+def test_preflight_network_address_regex_and_m4_defaults() -> None:
+    defaults = AppSettings()
+    assert defaults.miner.threads == 6
+    assert defaults.miner.max_threads_hint == 75
+    assert defaults.pool.coin == "SOL"
+    assert defaults.pool.network == "SOL"
+    assert defaults.exchange.require_read_only is True
+
+    # Valid SOL Base58 & referral code normalization
+    sol_cfg = PoolConfig(
+        provider="unmineable",
+        coin="SOL",
+        network="SOL",
+        address="7xKp4n2mQwR9tYv8zLp3cVb6nMk2jHg4fDs8aPq1wXyZ",
+        referral_code="#ref-m4-01",
+    )
+    assert sol_cfg.referral_code == "ref-m4-01"
+
+    # Invalid SOL Base58 (contains '0' / too short)
+    with pytest.raises(ValidationError, match="Solana Base58"):
+        PoolConfig(provider="unmineable", coin="SOL", network="SOL", address="0xinvalidsol")
+
+    # Valid EVM 0x for BSC and MATIC
+    bsc_cfg = PoolConfig(
+        provider="unmineable",
+        coin="USDT",
+        network="BSC",
+        address="0x1234567890abcdef1234567890abcdef12345678",
+    )
+    assert bsc_cfg.network == "BSC"
+    matic_cfg = PoolConfig(
+        provider="unmineable",
+        coin="USDT",
+        network="MATIC",
+        address="0xabcdefabcdefabcdefabcdefabcdefabcdefabcd",
+    )
+    assert matic_cfg.network == "MATIC"
+
+    # Invalid EVM address
+    with pytest.raises(ValidationError, match="EVM 0x"):
+        PoolConfig(provider="unmineable", coin="USDT", network="BSC", address="not-an-evm-addr")
+
+
 def test_schedule_and_https_url_validation() -> None:
     with pytest.raises(ValidationError):
         ScheduleWindow(start="25:00", end="06:00")

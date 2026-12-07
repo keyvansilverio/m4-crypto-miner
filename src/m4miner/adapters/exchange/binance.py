@@ -148,6 +148,7 @@ class BinanceClient:
         expected_memo: str | None = None,
         pool_payout_threshold: float = 0.0,
         require_withdrawals_disabled: bool = True,
+        require_read_only: bool = True,
     ) -> DepositValidationResult:
         """Strictly verify API key safety, coin listing, network deposit status,
         dust limit, and address match.
@@ -167,6 +168,29 @@ class BinanceClient:
                 "Refusing startup: Binance API key has enableWithdrawals=True. "
                 "Create a Read-Only API key with withdrawals disabled."
             )
+
+        if require_read_only:
+            if restrictions.get("enableReading") is False:
+                raise BinanceValidationError(
+                    "Refusing startup: Binance API key must have enableReading=True."
+                )
+            forbidden_perms = (
+                "enableSpotAndMarginTrading",
+                "enableMargin",
+                "enableFutures",
+                "enableInternalTransfer",
+                "enableVanillaOptions",
+                "permitsUniversalTransfer",
+            )
+            active_forbidden = [
+                perm for perm in forbidden_perms if bool(restrictions.get(perm, False))
+            ]
+            if active_forbidden:
+                raise BinanceValidationError(
+                    "Refusing startup: Binance API key is not strictly Read-Only "
+                    f"(active permissions: {', '.join(active_forbidden)}). "
+                    "Enable only 'Enable Reading'."
+                )
 
         capital_items = await self.get_capital_config()
         coin_entry = next(

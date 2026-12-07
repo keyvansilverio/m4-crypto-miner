@@ -97,6 +97,11 @@ class OrchestratorState:
                     "unpaid_balance": ps.unpaid_balance,
                     "paid_total": ps.paid_total,
                     "payout_threshold": ps.payout_threshold,
+                    "payout_progress_pct": (
+                        min(100.0, round((ps.unpaid_balance / ps.payout_threshold) * 100.0, 2))
+                        if ps.payout_threshold > 0
+                        else 0.0
+                    ),
                     "workers_online": ps.workers_online,
                 }
                 if ps
@@ -141,6 +146,7 @@ class Orchestrator:
         self._last_pool_poll = 0.0
         self._last_reconcile = 0.0
         self._last_oci_push = 0.0
+        self._last_unpaid_balance: float | None = None
         self._backoff_seconds = settings.watchdog.restart_backoff_initial_seconds
         self._last_thermal_state = ThermalState.NORMAL
 
@@ -162,6 +168,7 @@ class Orchestrator:
                 expected_memo=self.settings.pool.memo,
                 pool_payout_threshold=self.settings.pool.payout_threshold,
                 require_withdrawals_disabled=self.settings.exchange.require_withdrawals_disabled,
+                require_read_only=self.settings.exchange.require_read_only,
             )
             self.ledger.record_audit_event(
                 event_type="preflight_binance",
@@ -324,21 +331,54 @@ class Orchestrator:
                 await self.miner.stop()
                 await self.miner.start()
 
-        # Pool stats poll
+        # Pool stats poll + auto-payout balance-drop detection
+        payout_drop_detected = False
         pool_interval = self.settings.pool.poll_interval_seconds
         if (now - self._last_pool_poll) >= pool_interval or self._last_pool_poll == 0.0:
             self._last_pool_poll = now
             try:
-                self.state.pool_stats = await self.pool.fetch_stats(
+                stats = await self.pool.fetch_stats(
                     self.settings.pool.coin, self.settings.pool.address
                 )
+                self.state.pool_stats = stats
+                prev_unpaid = self._last_unpaid_balance
+                new_unpaid = stats.unpaid_balance
+                if (
+                    prev_unpaid is not None
+                    and prev_unpaid > 0.0
+                    and new_unpaid < (prev_unpaid * 0.5)
+                ):
+                    payout_drop_detected = True
+                    msg = (
+                        f"Auto-payout detected: unpaid balance dropped from "
+                        f"{prev_unpaid:.6f} to {new_unpaid:.6f} {stats.coin}"
+                    )
+                    logger.info(msg)
+                    self.ledger.record_audit_event(
+                        event_type="auto_payout_detected",
+                        severity="info",
+                        message=msg,
+                        details={"prev_unpaid": prev_unpaid, "new_unpaid": new_unpaid},
+                    )
+                    await self.notifier.send(
+                        "Auto-Payout Detected",
+                        msg,
+                        severity="info",
+                        dedup_key=f"payout-drop:{stats.coin}:{int(now)}",
+                        now=now,
+                    )
+                self._last_unpaid_balance = new_unpaid
             except Exception as exc:
                 logger.warning("Pool stats fetch failed: %s", exc)
                 self.state.last_error = str(exc)
 
         # Pool -> Binance deposit reconciliation
         reconcile_interval = self.settings.exchange.reconcile_interval_seconds
-        if (now - self._last_reconcile) >= reconcile_interval or self._last_reconcile == 0.0:
+        if (
+            payout_drop_detected
+            or (now - self._last_reconcile) >= reconcile_interval
+            or self._last_reconcile == 0.0
+        ):
             self._last_reconcile = now
             await self.reconcile_payouts(now=now)
 

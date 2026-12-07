@@ -16,6 +16,14 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 BINANCE_DELISTED_COINS: frozenset[str] = frozenset({"XMR"})
 
 _TIME_RE = re.compile(r"^(?:[01]\d|2[0-3]):[0-5]\d$")
+_SOLANA_ADDR_RE = re.compile(r"^[1-9A-HJ-NP-Za-km-z]{32,44}$")
+_EVM_ADDR_RE = re.compile(r"^0x[a-fA-F0-9]{40}$")
+_REF_CODE_RE = re.compile(r"^[A-Za-z0-9-]{4,32}$")
+
+_SOL_NETWORKS: frozenset[str] = frozenset({"SOL", "SOLANA"})
+_EVM_NETWORKS: frozenset[str] = frozenset(
+    {"BSC", "BEP20", "MATIC", "POLYGON", "ETH", "ERC20", "ARBITRUM", "OPTIMISM"}
+)
 
 
 class ProfileConfig(BaseModel):
@@ -30,7 +38,8 @@ class MinerConfig(BaseModel):
 
     engine: Literal["xmrig", "simulated"] = "xmrig"
     binary_path: str = "/opt/homebrew/bin/xmrig"
-    threads: int = Field(default=4, ge=1, le=10)
+    threads: int = Field(default=6, ge=1, le=10)
+    max_threads_hint: int | None = Field(default=75, ge=10, le=100)
     algorithm: str = "rx/0"
     donate_level: int = Field(default=1, ge=0, le=5)
     http_host: str = "127.0.0.1"
@@ -54,7 +63,7 @@ class ThermalConfig(BaseModel):
     critical_temp_c: float = Field(default=90.0, gt=35.0, le=110.0)
     resume_temp_c: float = Field(default=72.0, gt=20.0, le=95.0)
     max_power_watts: float = Field(default=35.0, ge=5.0, le=100.0)
-    throttled_threads: int = Field(default=2, ge=1, le=10)
+    throttled_threads: int = Field(default=4, ge=1, le=10)
     cooldown_seconds: float = Field(default=60.0, ge=5.0, le=3600.0)
 
     @model_validator(mode="after")
@@ -95,12 +104,13 @@ class PoolConfig(BaseModel):
 
     provider: Literal["unmineable", "zergpool", "moneroocean", "2miners"] = "unmineable"
     url: str = "stratum+ssl://rx.unmineable.com:443"
-    coin: str = "LTC"
-    network: str = "LTC"
-    address: str = "ltc1qexampleplaceholderaddress"
+    coin: str = "SOL"
+    network: str = "SOL"
+    address: str = "11111111111111111111111111111111"
     memo: str | None = None
+    referral_code: str | None = None
     password: str | None = None
-    payout_threshold: float = Field(default=0.001, gt=0.0)
+    payout_threshold: float = Field(default=0.05, gt=0.0)
     tls: bool = True
     poll_interval_seconds: float = Field(default=120.0, ge=15.0, le=3600.0)
 
@@ -120,6 +130,33 @@ class PoolConfig(BaseModel):
             raise ValueError("Pool payout address must not be empty")
         return cleaned
 
+    @field_validator("referral_code")
+    @classmethod
+    def _validate_referral_code(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip().lstrip("#")
+        if not cleaned:
+            return None
+        if not _REF_CODE_RE.match(cleaned):
+            raise ValueError(
+                f"Invalid referral_code {value!r}: expected 4-32 alphanumeric/hyphen chars"
+            )
+        return cleaned
+
+    @model_validator(mode="after")
+    def _validate_address_format_for_network(self) -> PoolConfig:
+        net = self.network.upper()
+        if net in _SOL_NETWORKS and not _SOLANA_ADDR_RE.match(self.address):
+            raise ValueError(
+                f"Invalid Solana Base58 address format for network {net}: {self.address!r}"
+            )
+        if net in _EVM_NETWORKS and not _EVM_ADDR_RE.match(self.address):
+            raise ValueError(
+                f"Invalid EVM 0x address format for network {net}: {self.address!r}"
+            )
+        return self
+
 
 class ExchangeConfig(BaseModel):
     """Exchange deposit validation and reconciliation configuration."""
@@ -128,6 +165,7 @@ class ExchangeConfig(BaseModel):
     destination: Literal["binance", "self_custody"] = "binance"
     base_url: str = "https://api.binance.com"
     require_withdrawals_disabled: bool = True
+    require_read_only: bool = True
     reconcile_interval_seconds: float = Field(default=300.0, ge=30.0, le=86400.0)
 
     @field_validator("base_url")

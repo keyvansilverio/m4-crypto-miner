@@ -46,7 +46,7 @@
   - `instance_ocpus` integer bounded `[1, 4]` (default `2`) and `instance_memory_in_gbs` bounded `[1, 24]` (default `12`).
   - `ssh_allowed_cidr` validated as valid CIDR and prohibited from `"0.0.0.0/0"` (default `"203.0.113.0/32"`).
 - **Network & Instance Hardening (`infra/oci/terraform/main.tf` & `cloud-init.yaml`):**
-  - Dedicated VCN `10.0.20.0/16` (`dns_label = "m4miner"`), stateless ingress Security List (`22` restricted to `var.ssh_allowed_cidr`, `80`/`443` public for Caddy ACME/HTTPS), explicit egress rules (no unrestricted `protocol = "all"`).
+  - Dedicated VCN `10.0.0.0/16` (`10.0.20.0/24` subnet, `dns_label = "m4miner"`), stateless ingress Security List (`22` restricted to `var.ssh_allowed_cidr`, `80`/`443` public for Caddy ACME/HTTPS), explicit egress rules (no unrestricted `protocol = "all"`).
   - `is_pv_encryption_in_transit_enabled = true` and `are_legacy_imds_endpoints_disabled = true` on all compute shapes.
   - `cloud-init.yaml` configures SSH hardening (`/etc/ssh/sshd_config.d/99-hardening.conf`), `unattended-upgrades`, 2 GB `/swapfile` (`0600`), Docker Engine + Compose plugin, and OCI Ubuntu `iptables` rules inserted before `REJECT`.
 - **Object Storage Backup (`oci_objectstorage_bucket.backups`):**
@@ -61,9 +61,9 @@ All checks executed locally against `/Volumes/Keyvan_500GB_m2/m4-crypto-miner`:
 
 | Tool / Gate | Command | Observed Result |
 | :--- | :--- | :--- |
-| **Pytest QA Suite** | `.venv/bin/pytest -v` | **43 passed**, 0 failed |
+| **Pytest QA Suite** | `.venv/bin/pytest -v` | **46 passed**, 0 failed |
 | **Ruff Linter** | `.venv/bin/ruff check src tests` | **All checks passed!** (0 errors) |
-| **Bandit SAST** | `.venv/bin/bandit -r src -ll` | **No issues identified** (0 Medium/High across 3,359 LOC) |
+| **Bandit SAST** | `.venv/bin/bandit -r src -ll` | **No issues identified** (0 Medium/High across 3,546 LOC) |
 | **launchd Plist** | `plutil -lint launchd/com.m4miner.orchestrator.plist` | **OK** |
 | **Terraform Format** | `terraform -chdir=infra/oci/terraform fmt -check` | **Exit 0** (clean) |
 | **Terraform Validate** | `terraform -chdir=infra/oci/terraform validate` | **Success! The configuration is valid.** |

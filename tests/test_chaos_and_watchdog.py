@@ -227,3 +227,62 @@ async def test_pool_http_503_resilience_and_recovery(tmp_path: Path) -> None:
         assert orch.state.pool_stats.unpaid_balance == 0.0012
     finally:
         await pool.aclose()
+
+
+async def test_auto_payout_balance_drop_triggers_immediate_reconcile(tmp_path: Path) -> None:
+    class _BalanceDropPool(PoolAdapter):
+        def __init__(self) -> None:
+            self.balances = [0.06, 0.005]
+            self.reconcile_calls = 0
+
+        async def fetch_stats(self, coin: str, address: str) -> PoolStats:
+            bal = self.balances.pop(0) if self.balances else 0.005
+            return PoolStats(
+                provider="unmineable",
+                coin=coin,
+                address=address,
+                unpaid_balance=bal,
+                payout_threshold=0.05,
+            )
+
+        async def fetch_payouts(self, coin: str, address: str) -> list[PoolPayout]:
+            self.reconcile_calls += 1
+            if self.reconcile_calls >= 2:
+                return [PoolPayout(txid="sol_tx_drop_01", amount=0.055, coin=coin)]
+            return []
+
+    recorder = _RecordingNotifier()
+    notifier = CompositeNotifier(channels=[recorder], cooldown_seconds=1.0)
+    settings = AppSettings(
+        miner=MinerConfig(threads=6),
+        pool=PoolConfig(
+            provider="unmineable",
+            coin="SOL",
+            network="SOL",
+            address="7xKp4n2mQwR9tYv8zLp3cVb6nMk2jHg4fDs8aPq1wXyZ",
+            poll_interval_seconds=30.0,
+        ),
+        exchange=ExchangeConfig(enabled=False, reconcile_interval_seconds=3600.0),
+    )
+    pool = _BalanceDropPool()
+    ledger = Ledger(tmp_path / "drop.db")
+    orch = Orchestrator(
+        settings=settings,
+        miner=SimulatedMinerAdapter(threads=6),
+        telemetry=_ScriptedTelemetry([HardwareMetrics(cpu_temp_c=64.0, package_power_watts=19.0)]),
+        pool=pool,
+        ledger=ledger,
+        notifier=notifier,
+    )
+
+    # Tick 1: initial balance 0.06 SOL + initial reconcile
+    await orch.step(now_monotonic=100.0)
+    assert pool.reconcile_calls == 1
+
+    # Tick 2 (40s later, before 3600s reconcile_interval): drop triggers reconcile
+    await orch.step(now_monotonic=140.0)
+    assert pool.reconcile_calls == 2
+    audits = ledger.get_audit_events()
+    assert any(a["event_type"] == "auto_payout_detected" for a in audits)
+    assert any(p["txid"] == "sol_tx_drop_01" for p in ledger.get_payout_events())
+    assert any("Auto-Payout Detected" in title for _, title, _ in recorder.events)

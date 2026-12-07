@@ -9,8 +9,10 @@ miner:
   engine: xmrig
   binary_path: /opt/homebrew/bin/xmrig
   # Apple M4 has 4 Performance cores (16 MB shared L2) + 6 Efficiency cores (4 MB shared L2).
-  # Using 4 threads targets the 4 P-cores for optimal RandomX H/s/W without L2 cache thrashing.
-  threads: 4
+  # Balanced M4 profile: 6 threads with max_threads_hint=75 (~3.5-4.1 kH/s, ~18-25W, low thermals).
+  # Use 4 threads to strictly pin to P-cores only, or up to 8 for higher throughput.
+  threads: 6
+  max_threads_hint: 75
   algorithm: rx/0
   donate_level: 1
   http_host: 127.0.0.1
@@ -25,7 +27,7 @@ thermal:
   critical_temp_c: 90.0   # Immediately pause miner when SoC reaches 90 C
   resume_temp_c: 72.0     # Resume / restore threads once cooled to 72 C
   max_power_watts: 35.0   # Package power limit before throttling
-  throttled_threads: 2    # Thread count when in THROTTLED state
+  throttled_threads: 4    # Thread count when in THROTTLED state
   cooldown_seconds: 60.0  # Minimum pause cooldown before resuming
 
 schedule:
@@ -38,19 +40,36 @@ schedule:
   max_system_load_1m: 6.0
 
 pool:
-  # Default: unMineable mining RandomX (rx/0) with auto-exchange payout in LTC on LTC network.
+  # Default: unMineable mining RandomX (rx/0) over TLS with auto-exchange payout in SOL on Solana.
   # Note: Monero (XMR) was delisted from Binance in Feb 2024; never configure direct XMR deposits to Binance.
   provider: unmineable
   url: stratum+ssl://rx.unmineable.com:443
-  coin: LTC
-  network: LTC
-  address: "YOUR_BINANCE_LTC_DEPOSIT_ADDRESS"
+  coin: SOL
+  network: SOL
+  address: "11111111111111111111111111111111"
   memo: null
-  payout_threshold: 0.001
+  referral_code: null
+  payout_threshold: 0.05
   tls: true
   poll_interval_seconds: 120.0
 
-  # Alternative pool configurations (reference):
+  # Alternative pool / coin configurations (reference):
+  # --- unMineable USDT on BEP20 (BSC) ---
+  # provider: unmineable
+  # url: stratum+ssl://rx.unmineable.com:443
+  # coin: USDT
+  # network: BSC
+  # address: "0x0000000000000000000000000000000000000000"
+  # payout_threshold: 1.5
+  #
+  # --- unMineable USDT on Polygon (MATIC) ---
+  # provider: unmineable
+  # url: stratum+ssl://rx.unmineable.com:443
+  # coin: USDT
+  # network: MATIC
+  # address: "0x0000000000000000000000000000000000000000"
+  # payout_threshold: 1.5
+  #
   # --- Zergpool (auto-exchange to LTC/USDT/BTC) ---
   # provider: zergpool
   # url: stratum+tcp://randomx.mine.zergpool.com:4453
@@ -78,6 +97,7 @@ exchange:
   destination: binance
   base_url: https://api.binance.com
   require_withdrawals_disabled: true
+  require_read_only: true
   reconcile_interval_seconds: 300.0
 
 watchdog:

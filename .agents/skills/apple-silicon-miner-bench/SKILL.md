@@ -10,7 +10,7 @@ description: >-
 # Apple Silicon M4 Miner Benchmark
 
 Use this skill to compile or install `xmrig` on an Apple M4 Mac Mini, sweep
-thread counts (`2`, `4`, `6`), monitor power/thermals without `sudo` when
+thread counts (`4`, `6`, `8` with `--cpu-max-threads-hint=75`), monitor power/thermals without `sudo` when
 possible, and pick the optimal `H/s/W` operating point.
 
 For hardware cache topology and RandomX dataset sizing details, read
