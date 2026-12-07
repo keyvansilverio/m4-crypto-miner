@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import html
+import re
 import secrets
 import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+import httpx
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, status
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from pydantic import BaseModel, Field
@@ -25,6 +27,8 @@ if TYPE_CHECKING:
     from m4miner.core.orchestrator import Orchestrator
 
 _STATIC_DIR = Path(__file__).resolve().parent / "static"
+_MARKET_COIN_RE = re.compile(r"^[A-Za-z0-9]{2,12}$")
+_MARKET_CACHE_TTL_SECONDS = 300.0
 
 
 class TelemetryIngestPayload(BaseModel):
@@ -42,6 +46,425 @@ def _safe_https_url(url: Any) -> str | None:
     if cleaned.startswith("https://") and len(cleaned) > 8:
         return cleaned
     return None
+
+
+_DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Crypto Miner Hub — __WORKER_NAME__</title>
+  <link rel="stylesheet" href="/static/dashboard.css" />
+  <script src="/static/dashboard.js" defer></script>
+</head>
+<body>
+  <div class="app-shell">
+    <aside class="sidebar">
+      <div>
+        <div class="brand">
+          <div class="brand-icon">M4</div>
+          <div>
+            <div class="brand-title">Crypto Miner</div>
+            <div class="brand-sub">Hub &amp; Satellite Control</div>
+          </div>
+        </div>
+        <nav class="nav-list" aria-label="Dashboard sections">
+          <button class="nav-item active" type="button" data-view="dashboard">
+            <span class="nav-glyph">◫</span><span>Dashboard</span>
+          </button>
+          <button class="nav-item" type="button" data-view="tracker">
+            <span class="nav-glyph">⚡</span><span>Mining Tracker</span>
+          </button>
+          <button class="nav-item" type="button" data-view="pool">
+            <span class="nav-glyph">◈</span><span>Pool Explorer</span>
+          </button>
+          <button class="nav-item" type="button" data-view="history">
+            <span class="nav-glyph">▤</span><span>History</span>
+          </button>
+          <div class="nav-divider"></div>
+          <button class="nav-item" type="button" data-view="assistant">
+            <span class="nav-glyph">✦</span><span>Assistant</span>
+          </button>
+        </nav>
+      </div>
+      <div class="sidebar-footer">
+        <div class="currency-box">
+          <span class="currency-label">Currency</span>
+          <select class="currency-select" id="currency-select" aria-label="Currency">
+            <option value="USD">USD</option>
+            <option value="BRL">BRL</option>
+          </select>
+        </div>
+        <div class="version-tag">Node: __WORKER_NAME__ · v0.2</div>
+      </div>
+    </aside>
+
+    <main class="main">
+      <div class="main-inner">
+        <div class="topbar">
+          <div>
+            <h1 class="page-title" id="view-heading">Crypto Miner Hub — __WORKER_NAME__</h1>
+            <div class="sub" id="last-sync">Control-Plane Observability (Live refresh 5s)</div>
+          </div>
+          <div class="actions">
+            <button class="btn" id="btn-pause" type="button">Pausar</button>
+            <button class="btn" id="btn-resume" type="button">Retomar</button>
+            <button class="btn btn-emerald" id="btn-refresh" type="button">Refresh</button>
+            <span class="sub" id="control-msg"></span>
+          </div>
+        </div>
+
+        <section class="view-panel active" id="view-dashboard">
+          <div class="grid-4">
+            <div class="card">
+              <div class="label">Combined Hashrate</div>
+              <div class="val" id="kpi-hashrate">__HASHRATE__ H/s (__THREADS__T)</div>
+              <div class="meta" id="kpi-shares">
+                __ACCEPTED_SHARES__ ok / __REJECTED_SHARES__ rej
+              </div>
+            </div>
+            <div class="card">
+              <div class="label">Miner &amp; Fleet</div>
+              <div class="val text-emerald" id="kpi-state">__RUNNING_BADGE__</div>
+              <div class="meta" id="kpi-fleet-count">1 node active · __THREADS__T</div>
+            </div>
+            <div class="card">
+              <div class="label">Power &amp; Thermal</div>
+              <div class="val" id="kpi-thermal-state">__THERMAL_STATE__</div>
+              <div class="meta" id="kpi-temp-power">
+                __TEMP_STR__ / __WATTS_STR__
+              </div>
+            </div>
+            <div class="card">
+              <div class="label">Pool Unpaid (__COIN__)</div>
+              <div class="val val-sm text-emerald" id="kpi-unpaid">
+                __UNPAID__ / __THRESHOLD__ (__PROGRESS_PCT__%)
+              </div>
+              <div class="bar">
+                <div class="bar-fill" id="payout-bar-fill" style="width: __PROGRESS_PCT__%">
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="eyebrow">Your Mining</div>
+          <div class="grid-3">
+            <div class="card">
+              <div class="label">24 Hours</div>
+              <div class="val text-emerald" id="mine-24h">__REW_24H_6__</div>
+              <div class="meta">__COIN__ rewarded</div>
+            </div>
+            <div class="card">
+              <div class="label">7 Days</div>
+              <div class="val text-emerald" id="mine-7d">__REW_7D_6__</div>
+              <div class="meta">__COIN__ rewarded</div>
+            </div>
+            <div class="card">
+              <div class="label">30 Days</div>
+              <div class="val text-emerald" id="mine-30d">__REW_30D_6__</div>
+              <div class="meta">__COIN__ rewarded</div>
+            </div>
+          </div>
+
+          <div class="eyebrow">Profitability</div>
+          <div class="grid-3">
+            <div class="card">
+              <div class="label">Revenue</div>
+              <div class="val text-emerald" id="prof-rev">--</div>
+              <div class="meta" id="prof-rev-sub">Estimated / day</div>
+            </div>
+            <div class="card">
+              <div class="label">Electricity</div>
+              <div class="val text-red" id="prof-elec">--</div>
+              <div class="meta" id="prof-elec-sub">Based on setup kWh</div>
+            </div>
+            <div class="card">
+              <div class="label">Net Profit</div>
+              <div class="val" id="prof-net">--</div>
+              <div class="meta" id="prof-net-sub">Revenue minus power</div>
+            </div>
+          </div>
+
+          <div class="eyebrow">Market &amp; Efficiency</div>
+          <div class="grid-4">
+            <div class="card">
+              <div class="label">Price USD (__COIN__)</div>
+              <div class="val" id="mkt-usd">--</div>
+              <div class="meta">Binance Spot 24h</div>
+            </div>
+            <div class="card">
+              <div class="label">Price BRL (__COIN__)</div>
+              <div class="val" id="mkt-brl">--</div>
+              <div class="meta">USD x USDTBRL</div>
+            </div>
+            <div class="card">
+              <div class="label">24h Change</div>
+              <div class="val" id="mkt-chg">--</div>
+              <div class="meta" id="mkt-range">24h range: --</div>
+            </div>
+            <div class="card">
+              <div class="label">Efficiency</div>
+              <div class="val" id="kpi-efficiency">__EFF_STR__</div>
+              <div class="meta">Samples: <span id="kpi-samples">__SAMPLES__</span></div>
+            </div>
+          </div>
+        </section>
+
+        <section class="view-panel" id="view-tracker">
+          <div class="eyebrow" style="margin-top: 0;">Cluster Hub &amp; Satellite Fleet</div>
+          <div class="banner-row" style="margin-bottom: 0.75rem;">
+            <div class="meta">
+              Combined Hashrate:
+              <strong class="text-emerald" id="cluster-combined-hs">__HASHRATE__ H/s</strong>
+              &nbsp;·&nbsp;
+              Est. Daily: <strong id="cluster-est-daily">__REW_24H_8__ __COIN__</strong>
+              &nbsp;·&nbsp;
+              Est. Monthly: <strong id="cluster-est-monthly">__EST_MONTHLY__ __COIN__</strong>
+            </div>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Worker</th>
+                  <th>Role / OS</th>
+                  <th>CPU / iGPU (H/s)</th>
+                  <th>Temp (°C)</th>
+                  <th>Power (W)</th>
+                  <th>AC / Battery</th>
+                  <th>Health</th>
+                </tr>
+              </thead>
+              <tbody id="cluster-nodes-tbody">
+                <tr><td colspan="7" class="muted">Loading cluster fleet telemetry...</td></tr>
+              </tbody>
+            </table>
+          </div>
+
+          <div class="eyebrow">Live Telemetry Curves</div>
+          <div class="grid-2">
+            <div class="card">
+              <div class="chart-head">
+                <h2 class="chart-title">Hashrate (H/s)</h2>
+                <span class="meta" id="chart-hashrate-meta"></span>
+              </div>
+              <svg class="chart" id="chart-hashrate"
+                viewBox="0 0 600 180" preserveAspectRatio="none"></svg>
+            </div>
+            <div class="card">
+              <div class="chart-head">
+                <h2 class="chart-title">SoC Temp (°C) &amp; Power (W)</h2>
+                <span class="meta" id="chart-thermal-meta"></span>
+              </div>
+              <svg class="chart" id="chart-thermal"
+                viewBox="0 0 600 180" preserveAspectRatio="none"></svg>
+            </div>
+          </div>
+        </section>
+
+        <section class="view-panel" id="view-pool">
+          <div class="banner-row" style="margin-bottom: 0.9rem;">
+            <div>
+              <h2 style="margin: 0 0 0.25rem;">unMineable Pool Monitor</h2>
+              <div class="meta">
+                <span id="unm-meta">
+                  __POOL_PROVIDER__ · __COIN__/__POOL_NETWORK__ · __ADDR_MASKED__
+                </span>
+                &nbsp;
+                <span class="pill" id="unm-autopay">__AUTO_PAY_LABEL__</span>
+                <span class="pill pill-blue" id="unm-fee">__FEE_LABEL__</span>
+              </div>
+            </div>
+            <div class="actions">
+              __POOL_LINK_HTML__
+            </div>
+          </div>
+
+          <div class="grid-4" style="margin-bottom: 1rem;">
+            <div class="card">
+              <div class="label">Pool Hashrate (Rep / Calc)</div>
+              <div class="val val-sm" id="unm-hashrate">
+                __POOL_REP__ / __POOL_EFF__ H/s
+              </div>
+              <div class="meta">unMineable v4 calculated</div>
+            </div>
+            <div class="card">
+              <div class="label">Workers Online</div>
+              <div class="val text-emerald" id="unm-workers-online">__WORKERS_ONLINE__</div>
+              <div class="meta">Active RandomX workers</div>
+            </div>
+            <div class="card">
+              <div class="label">Rewarded (24h / 7d / 30d)</div>
+              <div class="val val-sm text-emerald" id="unm-rewarded-24h">
+                __REW_24H_8__ __COIN__
+              </div>
+              <div class="meta" id="unm-rewarded-hist">
+                7d: __REW_7D_8__ · 30d: __REW_30D_8__
+              </div>
+            </div>
+            <div class="card">
+              <div class="label">Total Paid (__COIN__)</div>
+              <div class="val val-sm" id="unm-paid-total">__PAID_TOTAL__</div>
+              <div class="meta">Threshold: __THRESHOLD_4__ __COIN__</div>
+            </div>
+          </div>
+
+          <div class="eyebrow">Worker Distribution</div>
+          <div class="card">
+            <div class="hbar-list" id="pool-dist-bars">
+              <div class="muted">Waiting for pool worker telemetry...</div>
+            </div>
+          </div>
+
+          <div class="eyebrow">Expected at Your Hashrate</div>
+          <div class="card">
+            <div class="val text-emerald" id="pool-expected-banner">
+              __REW_24H_6__ __COIN__/day
+            </div>
+            <div class="meta" id="pool-expected-sub">
+              Based on 24h rewarded average and active fee schedule
+            </div>
+          </div>
+
+          <div class="eyebrow">Live Pool Workers</div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Worker</th>
+                  <th>Algorithm</th>
+                  <th>Status</th>
+                  <th>Reported (H/s)</th>
+                  <th>Calculated (H/s)</th>
+                  <th>Last Seen</th>
+                </tr>
+              </thead>
+              <tbody id="unm-workers-tbody">
+                __WORKER_ROWS_HTML__
+              </tbody>
+            </table>
+          </div>
+
+          <div class="eyebrow">Conciliated Payouts (Pool -> Binance)</div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Coin / Network</th>
+                  <th>Amount</th>
+                  <th>Status</th>
+                  <th>TXID</th>
+                  <th>First Seen</th>
+                </tr>
+              </thead>
+              <tbody id="payouts-tbody">
+                __PAYOUT_ROWS_HTML__
+              </tbody>
+            </table>
+          </div>
+        </section>
+
+        <section class="view-panel" id="view-history">
+          <div class="eyebrow" style="margin-top: 0;">Alerts &amp; Security Audits</div>
+          <div class="card">
+            <ul class="audits" id="audit-feed">
+              __AUDIT_ITEMS_HTML__
+            </ul>
+          </div>
+
+          <div class="eyebrow">Reward History Summary</div>
+          <div class="grid-3">
+            <div class="card">
+              <div class="label">24 Hours</div>
+              <div class="val text-emerald" id="hist-24h">__REW_24H_6__</div>
+              <div class="meta">__COIN__</div>
+            </div>
+            <div class="card">
+              <div class="label">7 Days</div>
+              <div class="val text-emerald" id="hist-7d">__REW_7D_6__</div>
+              <div class="meta">__COIN__</div>
+            </div>
+            <div class="card">
+              <div class="label">30 Days</div>
+              <div class="val text-emerald" id="hist-30d">__REW_30D_6__</div>
+              <div class="meta">__COIN__</div>
+            </div>
+          </div>
+
+          <div class="eyebrow">Recent Hashrate Timeline</div>
+          <div class="card">
+            <div class="hbar-list" id="history-bars">
+              <div class="muted">Collecting telemetry history...</div>
+            </div>
+          </div>
+
+          <div class="eyebrow">Projection</div>
+          <div class="grid-4">
+            <div class="card">
+              <div class="label">Daily Est.</div>
+              <div class="val val-sm text-emerald" id="proj-daily">__REW_24H_6__ __COIN__</div>
+              <div class="meta">At current pace</div>
+            </div>
+            <div class="card">
+              <div class="label">Weekly Est.</div>
+              <div class="val val-sm" id="proj-weekly">__EST_WEEKLY__ __COIN__</div>
+              <div class="meta">7-day run rate</div>
+            </div>
+            <div class="card">
+              <div class="label">Monthly Est.</div>
+              <div class="val val-sm" id="proj-monthly">__EST_MONTHLY_6__ __COIN__</div>
+              <div class="meta">30-day run rate</div>
+            </div>
+            <div class="card">
+              <div class="label">Next Auto-Payout ETA</div>
+              <div class="val val-sm" id="proj-payout-eta">--</div>
+              <div class="meta">Target: __THRESHOLD_4__ __COIN__</div>
+            </div>
+          </div>
+        </section>
+
+        <section class="view-panel" id="view-assistant">
+          <div class="eyebrow" style="margin-top: 0;">Your Setup</div>
+          <div class="grid-5">
+            <div class="card">
+              <div class="label">Hashrate (H/s)</div>
+              <input class="setup-input" id="cfg-hashrate" type="number" step="10" min="0" />
+              <div class="meta">Auto from fleet</div>
+            </div>
+            <div class="card">
+              <div class="label">Power (W)</div>
+              <input class="setup-input" id="cfg-watts" type="number" step="0.5" min="0" />
+              <div class="meta">Auto from sensors</div>
+            </div>
+            <div class="card">
+              <div class="label">Electricity (per kWh)</div>
+              <input class="setup-input" id="cfg-kwh" type="number" step="0.01" min="0" />
+              <div class="meta" id="cfg-kwh-unit">USD/kWh</div>
+            </div>
+            <div class="card">
+              <div class="label">Pool Fee (%)</div>
+              <input class="setup-input" id="cfg-fee" type="number" step="0.05" min="0" />
+              <div class="meta">0.75% w/ #ref code</div>
+            </div>
+            <div class="card">
+              <div class="label">Hardware Cost (Opt.)</div>
+              <input class="setup-input" id="cfg-hwcost" type="number" step="10" min="0" />
+              <div class="meta">ROI estimate</div>
+            </div>
+          </div>
+
+          <div class="eyebrow">Analysis</div>
+          <div class="card">
+            <ul class="analysis-list" id="assistant-analysis">
+              <li class="muted">Analyzing live fleet, thermal, and market metrics...</li>
+            </ul>
+          </div>
+        </section>
+      </div>
+    </main>
+  </div>
+</body>
+</html>"""
 
 
 def _render_dashboard_html(
@@ -156,316 +579,50 @@ def _render_dashboard_html(
     if not audit_items_html:
         audit_items_html = '<li class="muted">No audit events recorded yet.</li>'
 
-    return f"""<!DOCTYPE html>
-<html lang="en">
-<head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>M4 Crypto Miner Control Plane</title>
-  <style>
-    :root {{
-      --bg: #070b14;
-      --card: rgba(17, 24, 39, 0.88);
-      --border: rgba(148, 163, 184, 0.16);
-      --text: #f1f5f9;
-      --muted: #94a3b8;
-      --accent: #34d399;
-      --blue: #38bdf8;
-    }}
-    * {{ box-sizing: border-box; }}
-    body {{
-      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif;
-      background: radial-gradient(circle at 80% 100%, #102a4c 0%, var(--bg) 58%);
-      color: var(--text);
-      margin: 0;
-      padding: 2rem;
-      min-height: 100vh;
-    }}
-    .wrap {{ max-width: 1180px; margin: 0 auto; }}
-    .topbar {{
-      display: flex;
-      flex-wrap: wrap;
-      justify-content: space-between;
-      align-items: center;
-      gap: 1rem;
-      margin-bottom: 1.5rem;
-    }}
-    h1 {{ font-size: 1.55rem; margin: 0; letter-spacing: -0.02em; }}
-    h2 {{ font-size: 1.05rem; margin: 0 0 0.75rem 0; color: #e2e8f0; }}
-    .sub {{ color: var(--muted); font-size: 0.875rem; margin-top: 0.25rem; }}
-    .actions {{ display: flex; gap: 0.5rem; align-items: center; flex-wrap: wrap; }}
-    .btn {{
-      border: 1px solid var(--border);
-      background: rgba(30, 41, 59, 0.9);
-      color: var(--text);
-      border-radius: 999px;
-      padding: 0.5rem 1rem;
-      font-size: 0.85rem;
-      font-weight: 600;
-      cursor: pointer;
-    }}
-    .btn:hover {{ background: rgba(51, 65, 85, 0.95); }}
-    .grid {{
-      display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
-      gap: 1rem;
-    }}
-    .charts {{
-      display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(360px, 1fr));
-      gap: 1rem;
-      margin-top: 1.25rem;
-    }}
-    .card {{
-      background: var(--card);
-      border: 1px solid var(--border);
-      border-radius: 16px;
-      padding: 1.05rem 1.15rem;
-      backdrop-filter: blur(12px);
-    }}
-    .label {{
-      font-size: 0.72rem;
-      text-transform: uppercase;
-      letter-spacing: 0.05em;
-      color: var(--muted);
-    }}
-    .val {{ font-size: 1.32rem; font-weight: 700; margin-top: 0.35rem; }}
-    .meta {{ color: var(--muted); font-size: 0.8rem; margin-top: 0.25rem; }}
-    .bar {{
-      background: #0f172a;
-      border-radius: 999px;
-      height: 8px;
-      margin-top: 0.55rem;
-      overflow: hidden;
-    }}
-    .bar-fill {{
-      background: linear-gradient(90deg, var(--blue), var(--accent));
-      height: 8px;
-      border-radius: 999px;
-    }}
-    .chart-head {{
-      display: flex;
-      justify-content: space-between;
-      align-items: baseline;
-      margin-bottom: 0.5rem;
-    }}
-    svg.chart {{ width: 100%; height: 180px; display: block; }}
-    .section {{ margin-top: 1.25rem; }}
-    table {{
-      width: 100%;
-      border-collapse: collapse;
-      background: var(--card);
-      border: 1px solid var(--border);
-      border-radius: 14px;
-      overflow: hidden;
-    }}
-    th, td {{
-      padding: 0.7rem 0.9rem;
-      text-align: left;
-      border-bottom: 1px solid var(--border);
-      font-size: 0.85rem;
-    }}
-    th {{ color: var(--muted); font-weight: 600; }}
-    .muted {{ color: var(--muted); }}
-    .pill {{
-      display: inline-block;
-      border-radius: 999px;
-      padding: 0.2rem 0.65rem;
-      font-size: 0.72rem;
-      font-weight: 700;
-      background: rgba(52, 211, 153, 0.14);
-      color: var(--accent);
-      border: 1px solid rgba(52, 211, 153, 0.25);
-    }}
-    .pill-blue {{
-      background: rgba(56, 189, 248, 0.14);
-      color: var(--blue);
-      border-color: rgba(56, 189, 248, 0.25);
-    }}
-    a.btn {{ text-decoration: none; display: inline-block; }}
-    ul.audits {{ list-style: none; padding: 0; margin: 0; display: grid; gap: 0.5rem; }}
-    ul.audits li {{ font-size: 0.85rem; color: #cbd5e1; }}
-    .audit-sev {{ color: var(--blue); font-weight: 600; font-size: 0.78rem; }}
-  </style>
-  <script src="/static/dashboard.js" defer></script>
-</head>
-<body>
-  <div class="wrap">
-    <div class="topbar">
-      <div>
-        <h1>M4 Crypto Miner — {worker_name}</h1>
-        <div class="sub" id="last-sync">Control-Plane Observability (Live refresh 5s)</div>
-      </div>
-      <div class="actions">
-        <button class="btn" id="btn-pause" type="button">Pausar</button>
-        <button class="btn" id="btn-resume" type="button">Retomar</button>
-        <span class="sub" id="control-msg"></span>
-      </div>
-    </div>
-
-    <div class="grid">
-      <div class="card">
-        <div class="label">Miner State</div>
-        <div class="val" id="kpi-state">{html.escape(running_badge)}</div>
-        <div class="meta" id="kpi-shares">{accepted_shares} ok / {rejected_shares} rej</div>
-      </div>
-      <div class="card">
-        <div class="label">Hashrate</div>
-        <div class="val" id="kpi-hashrate">{hashrate:,.1f} H/s ({threads}T)</div>
-        <div class="meta">RandomX ARM64 (rx/0)</div>
-      </div>
-      <div class="card">
-        <div class="label">Thermal State</div>
-        <div class="val" id="kpi-thermal-state">{thermal_state}</div>
-        <div class="meta" id="kpi-temp-power">
-          {html.escape(temp_str)} / {html.escape(watts_str)}
-        </div>
-      </div>
-      <div class="card">
-        <div class="label">Efficiency</div>
-        <div class="val" id="kpi-efficiency">{html.escape(eff_str)}</div>
-        <div class="meta">Samples: <span id="kpi-samples">{samples}</span></div>
-      </div>
-      <div class="card">
-        <div class="label">Pool Unpaid ({coin})</div>
-        <div class="val" id="kpi-unpaid">{unpaid:.6f} / {threshold:.6f} ({progress_pct:.1f}%)</div>
-        <div class="bar">
-          <div class="bar-fill" id="payout-bar-fill" style="width: {progress_pct:.1f}%"></div>
-        </div>
-      </div>
-    </div>
-
-    <div class="charts">
-      <div class="card">
-        <div class="chart-head">
-          <h2>Hashrate (H/s)</h2>
-          <span class="meta" id="chart-hashrate-meta"></span>
-        </div>
-        <svg class="chart" id="chart-hashrate"
-          viewBox="0 0 600 180" preserveAspectRatio="none"></svg>
-      </div>
-      <div class="card">
-        <div class="chart-head">
-          <h2>SoC Temp (°C) &amp; Power (W)</h2>
-          <span class="meta" id="chart-thermal-meta"></span>
-        </div>
-        <svg class="chart" id="chart-thermal"
-          viewBox="0 0 600 180" preserveAspectRatio="none"></svg>
-      </div>
-    </div>
-
-    <div class="section">
-      <div class="topbar" style="margin-bottom: 0.75rem;">
-        <div>
-          <h2 style="margin-bottom: 0.2rem;">Cluster Hub &amp; Satellite Fleet</h2>
-          <div class="meta">
-            Combined Hashrate: <strong id="cluster-combined-hs">{hashrate:,.1f} H/s</strong>
-            &nbsp;·&nbsp;
-            Est. Daily: <strong id="cluster-est-daily">{rew_24h:.8f} {coin}</strong>
-            &nbsp;·&nbsp;
-            Est. Monthly: <strong id="cluster-est-monthly">{rew_24h * 30.0:.8f} {coin}</strong>
-          </div>
-        </div>
-      </div>
-      <table>
-        <thead>
-          <tr>
-            <th>Worker</th>
-            <th>Role / OS</th>
-            <th>CPU / iGPU (H/s)</th>
-            <th>Temp (°C)</th>
-            <th>Power (W)</th>
-            <th>AC / Battery</th>
-            <th>Health</th>
-          </tr>
-        </thead>
-        <tbody id="cluster-nodes-tbody">
-          <tr><td colspan="7" class="muted">Loading cluster fleet telemetry...</td></tr>
-        </tbody>
-      </table>
-    </div>
-
-    <div class="section">
-      <div class="topbar" style="margin-bottom: 0.75rem;">
-        <div>
-          <h2 style="margin-bottom: 0.2rem;">unMineable Pool Monitor</h2>
-          <div class="meta">
-            <span id="unm-meta">{pool_provider} · {coin}/{pool_network} · {addr_masked}</span>
-            &nbsp;
-            <span class="pill" id="unm-autopay">{auto_pay_label}</span>
-            <span class="pill pill-blue" id="unm-fee">{fee_label}</span>
-          </div>
-        </div>
-        <div class="actions">
-          {pool_link_html}
-        </div>
-      </div>
-      <div class="grid" style="margin-bottom: 0.9rem;">
-        <div class="card">
-          <div class="label">Pool Hashrate (Rep / Calc)</div>
-          <div class="val" id="unm-hashrate">{pool_rep:,.1f} / {pool_eff:,.1f} H/s</div>
-          <div class="meta">unMineable v4 calculated</div>
-        </div>
-        <div class="card">
-          <div class="label">Workers Online</div>
-          <div class="val" id="unm-workers-online">{workers_online}</div>
-          <div class="meta">Active RandomX workers</div>
-        </div>
-        <div class="card">
-          <div class="label">Rewarded (24h / 7d / 30d)</div>
-          <div class="val" id="unm-rewarded-24h">{rew_24h:.8f} {coin}</div>
-          <div class="meta" id="unm-rewarded-hist">7d: {rew_7d:.8f} · 30d: {rew_30d:.8f}</div>
-        </div>
-        <div class="card">
-          <div class="label">Total Paid ({coin})</div>
-          <div class="val" id="unm-paid-total">{paid_total:.6f}</div>
-          <div class="meta">Threshold: {threshold:.4f} {coin}</div>
-        </div>
-      </div>
-      <table>
-        <thead>
-          <tr>
-            <th>Worker</th>
-            <th>Algorithm</th>
-            <th>Status</th>
-            <th>Reported (H/s)</th>
-            <th>Calculated (H/s)</th>
-            <th>Last Seen</th>
-          </tr>
-        </thead>
-        <tbody id="unm-workers-tbody">
-          {worker_rows_html}
-        </tbody>
-      </table>
-    </div>
-
-    <div class="section">
-      <h2>Conciliated Payouts (Pool -> Binance)</h2>
-      <table>
-        <thead>
-          <tr>
-            <th>Coin / Network</th>
-            <th>Amount</th>
-            <th>Status</th>
-            <th>TXID</th>
-            <th>First Seen</th>
-          </tr>
-        </thead>
-        <tbody id="payouts-tbody">
-          {payout_rows_html}
-        </tbody>
-      </table>
-    </div>
-
-    <div class="section card">
-      <h2>Recent Watchdog &amp; Security Audits</h2>
-      <ul class="audits" id="audit-feed">
-        {audit_items_html}
-      </ul>
-    </div>
-  </div>
-</body>
-</html>"""
+    replacements = {
+        "__WORKER_NAME__": worker_name,
+        "__HASHRATE__": f"{hashrate:,.1f}",
+        "__THREADS__": str(threads),
+        "__ACCEPTED_SHARES__": str(accepted_shares),
+        "__REJECTED_SHARES__": str(rejected_shares),
+        "__RUNNING_BADGE__": html.escape(running_badge),
+        "__THERMAL_STATE__": thermal_state,
+        "__TEMP_STR__": html.escape(temp_str),
+        "__WATTS_STR__": html.escape(watts_str),
+        "__COIN__": coin,
+        "__UNPAID__": f"{unpaid:.6f}",
+        "__THRESHOLD__": f"{threshold:.6f}",
+        "__THRESHOLD_4__": f"{threshold:.4f}",
+        "__PROGRESS_PCT__": f"{progress_pct:.1f}",
+        "__REW_24H_6__": f"{rew_24h:.6f}",
+        "__REW_7D_6__": f"{rew_7d:.6f}",
+        "__REW_30D_6__": f"{rew_30d:.6f}",
+        "__REW_24H_8__": f"{rew_24h:.8f}",
+        "__REW_7D_8__": f"{rew_7d:.8f}",
+        "__REW_30D_8__": f"{rew_30d:.8f}",
+        "__EST_WEEKLY__": f"{rew_24h * 7.0:.6f}",
+        "__EST_MONTHLY_6__": f"{rew_24h * 30.0:.6f}",
+        "__EST_MONTHLY__": f"{rew_24h * 30.0:.8f}",
+        "__EFF_STR__": html.escape(eff_str),
+        "__SAMPLES__": str(samples),
+        "__POOL_PROVIDER__": pool_provider,
+        "__POOL_NETWORK__": pool_network,
+        "__ADDR_MASKED__": addr_masked,
+        "__AUTO_PAY_LABEL__": auto_pay_label,
+        "__FEE_LABEL__": fee_label,
+        "__POOL_LINK_HTML__": pool_link_html,
+        "__POOL_REP__": f"{pool_rep:,.1f}",
+        "__POOL_EFF__": f"{pool_eff:,.1f}",
+        "__WORKERS_ONLINE__": str(workers_online),
+        "__PAID_TOTAL__": f"{paid_total:.6f}",
+        "__WORKER_ROWS_HTML__": worker_rows_html,
+        "__PAYOUT_ROWS_HTML__": payout_rows_html,
+        "__AUDIT_ITEMS_HTML__": audit_items_html,
+    }
+    rendered = _DASHBOARD_HTML_TEMPLATE
+    for key, val in replacements.items():
+        rendered = rendered.replace(key, val)
+    return rendered
 
 
 def create_app(
@@ -509,6 +666,7 @@ def create_app(
         "remote_snapshots": {},
         "remote_control_command": "run",
         "last_ingest_at": None,
+        "market_cache": {},
     }
 
     def verify_bearer(authorization: str | None = Header(default=None)) -> None:
@@ -587,6 +745,79 @@ def create_app(
             media_type="application/javascript",
             headers={"Cache-Control": "no-store"},
         )
+
+    @app.get("/static/dashboard.css")
+    async def dashboard_css() -> FileResponse:
+        return FileResponse(
+            _STATIC_DIR / "dashboard.css",
+            media_type="text/css",
+            headers={"Cache-Control": "no-store"},
+        )
+
+    @app.get("/api/v1/market")
+    async def api_market(
+        coin: str = Query(default="SOL", min_length=2, max_length=12),
+    ) -> dict[str, Any]:
+        norm = coin.strip().upper()
+        if not _MARKET_COIN_RE.match(norm):
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="Invalid coin ticker",
+            )
+        cache: dict[str, tuple[float, dict[str, Any]]] = state_store["market_cache"]
+        now = time.monotonic()
+        cached = cache.get(norm)
+        if cached and (now - cached[0]) < _MARKET_CACHE_TTL_SECONDS:
+            return cached[1]
+
+        out: dict[str, Any] = {
+            "available": False,
+            "coin": norm,
+            "price_usd": 1.0 if norm == "USDT" else None,
+            "price_brl": None,
+            "usd_brl_rate": None,
+            "change_24h_pct": 0.0 if norm == "USDT" else None,
+            "high_24h_usd": None,
+            "low_24h_usd": None,
+        }
+        try:
+            async with httpx.AsyncClient(timeout=2.5) as client:
+                brl_res = await client.get(
+                    "https://api.binance.com/api/v3/ticker/price",
+                    params={"symbol": "USDTBRL"},
+                )
+                brl_rate: float | None = None
+                if brl_res.status_code == 200:
+                    brl_rate = float(brl_res.json().get("price") or 0.0) or None
+                out["usd_brl_rate"] = brl_rate
+
+                if norm == "USDT":
+                    out["price_brl"] = (
+                        round(brl_rate, 4) if brl_rate is not None else None
+                    )
+                    out["available"] = brl_rate is not None
+                else:
+                    t_res = await client.get(
+                        "https://api.binance.com/api/v3/ticker/24hr",
+                        params={"symbol": f"{norm}USDT"},
+                    )
+                    if t_res.status_code == 200:
+                        data = t_res.json()
+                        px_usd = float(data.get("lastPrice") or 0.0)
+                        out["price_usd"] = px_usd
+                        out["change_24h_pct"] = float(
+                            data.get("priceChangePercent") or 0.0
+                        )
+                        out["high_24h_usd"] = float(data.get("highPrice") or 0.0)
+                        out["low_24h_usd"] = float(data.get("lowPrice") or 0.0)
+                        if brl_rate is not None:
+                            out["price_brl"] = round(px_usd * brl_rate, 4)
+                        out["available"] = True
+        except (httpx.HTTPError, ValueError, TypeError):
+            pass
+
+        cache[norm] = (now, out)
+        return out
 
     @app.get("/", response_class=HTMLResponse)
     async def dashboard_home() -> HTMLResponse:

@@ -6,6 +6,8 @@ import sqlite3
 from pathlib import Path
 from unittest.mock import MagicMock
 
+import httpx
+import respx
 from fastapi.testclient import TestClient
 
 from m4miner.core.ledger import Ledger
@@ -230,3 +232,40 @@ def test_history_and_static_dashboard_js(tmp_path: Path) -> None:
     assert "javascript" in js.headers["content-type"]
     assert js.headers["Cache-Control"] == "no-store"
     assert "renderHashrateSvg" in js.text
+
+    css = client.get("/static/dashboard.css")
+    assert css.status_code == 200
+    assert "text/css" in css.headers["content-type"]
+    assert css.headers["Cache-Control"] == "no-store"
+    assert "--emerald" in css.text
+
+
+@respx.mock
+def test_market_endpoint_cached_and_validated(tmp_path: Path) -> None:
+    respx.get("https://api.binance.com/api/v3/ticker/price").mock(
+        return_value=httpx.Response(200, json={"symbol": "USDTBRL", "price": "5.80"})
+    )
+    respx.get("https://api.binance.com/api/v3/ticker/24hr").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "symbol": "SOLUSDT",
+                "lastPrice": "180.50",
+                "priceChangePercent": "4.25",
+                "highPrice": "185.00",
+                "lowPrice": "172.00",
+            },
+        )
+    )
+    client = _make_client(tmp_path)
+    res = client.get("/api/v1/market?coin=SOL")
+    assert res.status_code == 200
+    data = res.json()
+    assert data["available"] is True
+    assert data["coin"] == "SOL"
+    assert data["price_usd"] == 180.5
+    assert data["price_brl"] == 1046.9
+    assert data["change_24h_pct"] == 4.25
+
+    bad = client.get("/api/v1/market?coin=SOL$BAD")
+    assert bad.status_code == 422

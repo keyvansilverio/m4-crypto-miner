@@ -48,7 +48,7 @@ where = ["src"]
 include = ["m4miner*"]
 
 [tool.setuptools.package-data]
-"m4miner.observability" = ["static/*.js"]
+"m4miner.observability" = ["static/*.js", "static/*.css"]
 
 [tool.ruff]
 line-length = 100
