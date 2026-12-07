@@ -121,6 +121,8 @@ async def test_xmrig_summary_http_error_and_rpc_error() -> None:
             json={"id": 1, "jsonrpc": "2.0", "error": {"code": -32601, "message": "Method error"}},
         )
     )
+    assert adapter.api_token
+    assert "--http-access-token" in adapter._build_command()
 
     try:
         status = await adapter.get_status()

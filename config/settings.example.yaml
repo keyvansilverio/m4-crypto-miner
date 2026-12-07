@@ -37,7 +37,7 @@ schedule:
     - start: "00:00"
       end: "23:59"
   pause_on_high_system_load: true
-  max_system_load_1m: 6.0
+  max_system_load_1m: 10.0
 
 pool:
   # Default: unMineable mining RandomX (rx/0) over TLS with auto-exchange payout in SOL on Solana.

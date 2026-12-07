@@ -96,7 +96,7 @@ class ScheduleConfig(BaseModel):
     enabled: bool = False
     windows: list[ScheduleWindow] = Field(default_factory=lambda: [ScheduleWindow()])
     pause_on_high_system_load: bool = True
-    max_system_load_1m: float = Field(default=6.0, ge=1.0, le=64.0)
+    max_system_load_1m: float = Field(default=10.0, ge=1.0, le=64.0)
 
 
 class PoolConfig(BaseModel):

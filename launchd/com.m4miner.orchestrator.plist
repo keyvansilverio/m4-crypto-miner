@@ -7,14 +7,16 @@
 
     <key>ProgramArguments</key>
     <array>
-        <string>__PROJECT_DIR__/.venv/bin/m4miner</string>
+        <string>__RUNTIME_DIR__/.venv/bin/python3.12</string>
+        <string>-m</string>
+        <string>m4miner.cli</string>
         <string>run</string>
         <string>--config</string>
-        <string>__PROJECT_DIR__/config/settings.yaml</string>
+        <string>__RUNTIME_DIR__/config/settings.yaml</string>
     </array>
 
     <key>WorkingDirectory</key>
-    <string>__PROJECT_DIR__</string>
+    <string>__RUNTIME_DIR__</string>
 
     <key>EnvironmentVariables</key>
     <dict>
@@ -23,7 +25,7 @@
         <key>PATH</key>
         <string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
         <key>M4MINER_CONFIG_PATH</key>
-        <string>__PROJECT_DIR__/config/settings.yaml</string>
+        <string>__RUNTIME_DIR__/config/settings.yaml</string>
         <key>PYTHONUNBUFFERED</key>
         <string>1</string>
     </dict>
@@ -44,9 +46,9 @@
     <integer>15</integer>
 
     <key>StandardOutPath</key>
-    <string>__PROJECT_DIR__/logs/orchestrator.stdout.log</string>
+    <string>__LOG_DIR__/orchestrator.stdout.log</string>
 
     <key>StandardErrorPath</key>
-    <string>__PROJECT_DIR__/logs/orchestrator.stderr.log</string>
+    <string>__LOG_DIR__/orchestrator.stderr.log</string>
 </dict>
 </plist>

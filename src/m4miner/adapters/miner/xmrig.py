@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import secrets
 import time
 from typing import Any
 
@@ -66,7 +67,7 @@ class XMRigAdapter(MinerAdapter):
     ) -> None:
         self.miner_config = miner_config
         self.pool_config = pool_config
-        self.api_token = api_token
+        self.api_token = api_token or secrets.token_urlsafe(24)
         self.threads = miner_config.threads
         self._process: asyncio.subprocess.Process | None = None
         self._paused = False
