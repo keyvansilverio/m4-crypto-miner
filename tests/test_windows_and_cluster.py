@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import sqlite3
 import sys
@@ -600,9 +601,13 @@ def test_cli_windows_commands() -> None:
         cli_app,
         ["preflight-windows", "--config", "config/settings.aokzoe.example.yaml", "--json"],
     )
-    # On macOS IsUserAnAdmin is False -> exit code 1 with valid JSON output
-    assert pf_res.exit_code == 1
-    assert '"is_admin": false' in pf_res.stdout
+    payload = json.loads(pf_res.stdout)
+    assert payload["passed"] is (pf_res.exit_code == 0)
+    if sys.platform != "win32":
+        assert pf_res.exit_code == 1
+        assert payload["is_admin"] is False
+    else:
+        assert isinstance(payload["is_admin"], bool)
 
     bench_res = runner.invoke(
         cli_app,
