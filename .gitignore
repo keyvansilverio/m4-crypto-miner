@@ -1,0 +1,32 @@
+# Environment & Secrets
+.env
+.env.*
+!.env.example
+
+# Databases & Logs
+*.db
+*.sqlite*
+*.log
+
+# Keys, Certs & Terraform State
+*.pem
+*.key
+*.tfstate*
+terraform.tfvars
+.terraform/
+
+# Python / Build / Caches
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+dist/
+build/
+*.egg-info/
+
+# Local runtime config & data
+config/settings.yaml
+data/
+logs/
+.DS_Store

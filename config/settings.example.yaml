@@ -1,0 +1,109 @@
+# M4 Crypto Miner Configuration Template
+# Copy to config/settings.yaml and customize before running.
+
+profile:
+  name: mac-mini-m4-balanced
+  dry_run: false
+
+miner:
+  engine: xmrig
+  binary_path: /opt/homebrew/bin/xmrig
+  # Apple M4 has 4 Performance cores (16 MB shared L2) + 6 Efficiency cores (4 MB shared L2).
+  # Using 4 threads targets the 4 P-cores for optimal RandomX H/s/W without L2 cache thrashing.
+  threads: 4
+  algorithm: rx/0
+  donate_level: 1
+  http_host: 127.0.0.1
+  http_port: 18088
+  worker_name: mac-mini-m4
+  extra_args: []
+
+thermal:
+  # Telemetry sampling and thermal hysteresis thresholds (Celsius / Watts)
+  poll_interval_seconds: 5.0
+  max_temp_c: 82.0        # Throttle threads when SoC reaches 82 C
+  critical_temp_c: 90.0   # Immediately pause miner when SoC reaches 90 C
+  resume_temp_c: 72.0     # Resume / restore threads once cooled to 72 C
+  max_power_watts: 35.0   # Package power limit before throttling
+  throttled_threads: 2    # Thread count when in THROTTLED state
+  cooldown_seconds: 60.0  # Minimum pause cooldown before resuming
+
+schedule:
+  enabled: false
+  # Quiet hours or off-peak power windows (24h HH:MM local time)
+  windows:
+    - start: "00:00"
+      end: "23:59"
+  pause_on_high_system_load: true
+  max_system_load_1m: 6.0
+
+pool:
+  # Default: unMineable mining RandomX (rx/0) with auto-exchange payout in LTC on LTC network.
+  # Note: Monero (XMR) was delisted from Binance in Feb 2024; never configure direct XMR deposits to Binance.
+  provider: unmineable
+  url: stratum+ssl://rx.unmineable.com:443
+  coin: LTC
+  network: LTC
+  address: "YOUR_BINANCE_LTC_DEPOSIT_ADDRESS"
+  memo: null
+  payout_threshold: 0.001
+  tls: true
+  poll_interval_seconds: 120.0
+
+  # Alternative pool configurations (reference):
+  # --- Zergpool (auto-exchange to LTC/USDT/BTC) ---
+  # provider: zergpool
+  # url: stratum+tcp://randomx.mine.zergpool.com:4453
+  # coin: LTC
+  # network: LTC
+  # address: "YOUR_BINANCE_LTC_DEPOSIT_ADDRESS"
+  # password: "c=LTC,mc=XMR"
+  #
+  # --- MoneroOcean (Option B: mine to local self-custody wallet, NOT Binance) ---
+  # provider: moneroocean
+  # url: stratum+ssl://gulf.moneroocean.stream:20128
+  # coin: XMR
+  # network: XMR
+  # address: "YOUR_LOCAL_XMR_WALLET_ADDRESS"
+  #
+  # --- 2Miners (e.g., RVN/ERG if using compatible miner to self-custody/Binance) ---
+  # provider: 2miners
+  # url: stratum+tcp://rvn.2miners.com:6060
+  # coin: RVN
+  # network: RVN
+  # address: "YOUR_BINANCE_RVN_DEPOSIT_ADDRESS"
+
+exchange:
+  enabled: true
+  destination: binance
+  base_url: https://api.binance.com
+  require_withdrawals_disabled: true
+  reconcile_interval_seconds: 300.0
+
+watchdog:
+  max_reject_ratio: 0.20
+  min_shares_for_ratio: 10
+  restart_backoff_initial_seconds: 5.0
+  restart_backoff_max_seconds: 300.0
+  max_consecutive_failures: 10
+
+ledger:
+  db_path: data/m4miner.db
+
+dashboard:
+  enabled: true
+  host: 127.0.0.1
+  port: 8765
+
+oci_push:
+  enabled: false
+  # HTTPS endpoint of your OCI control-plane (observability/ingest only — NEVER mine on OCI)
+  url: "https://control.example.com"
+  push_interval_seconds: 30.0
+  timeout_seconds: 10.0
+
+notifications:
+  cooldown_seconds: 300.0
+  macos_enabled: true
+  telegram_enabled: false
+  discord_enabled: false

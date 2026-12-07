@@ -1,0 +1,71 @@
+# OCI Always Free (VM.Standard.E2.1.Micro) Control-Plane Stack
+# Strictly for remote observability, telemetry ingestion, and alerts.
+# NEVER run crypto mining workloads on OCI instances.
+
+services:
+  control-plane:
+    build:
+      context: ../..
+      dockerfile: infra/docker/control-plane.Dockerfile
+    container_name: m4miner-control-plane
+    restart: unless-stopped
+    environment:
+      APP_ENV: production
+      CONTROL_PLANE_TOKEN: ${CONTROL_PLANE_TOKEN:?CONTROL_PLANE_TOKEN must be set}
+      M4MINER_CONFIG_PATH: /app/config/settings.example.yaml
+    volumes:
+      - control_plane_data:/app/data
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=64m
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    mem_limit: 384m
+    cpus: "0.75"
+    pids_limit: 128
+    networks:
+      - control_net
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8765/health/live', timeout=3).read()"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+  caddy:
+    image: caddy:2.8.4-alpine
+    container_name: m4miner-caddy
+    restart: unless-stopped
+    depends_on:
+      control-plane:
+        condition: service_healthy
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      CONTROL_PLANE_DOMAIN: ${CONTROL_PLANE_DOMAIN:-localhost}
+    volumes:
+      - ../docker/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    cap_add:
+      - NET_BIND_SERVICE
+    mem_limit: 128m
+    cpus: "0.25"
+    pids_limit: 64
+    networks:
+      - control_net
+
+volumes:
+  control_plane_data:
+  caddy_data:
+  caddy_config:
+
+networks:
+  control_net:
+    driver: bridge

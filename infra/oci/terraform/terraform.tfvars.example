@@ -1,0 +1,16 @@
+compartment_ocid          = "ocid1.tenancy.oc1..substitua_pelo_seu_compartment_ou_tenancy_ocid"
+region                    = "us-ashburn-1"
+config_file_profile       = "compara-food"
+auth_type                 = "SecurityToken"
+project_name              = "m4-crypto-miner"
+deployment_mode           = "micro_single"
+availability_domain_index = 0
+boot_volume_size_in_gbs   = 50
+
+# Caso use deployment_mode = "ampere_single":
+instance_ocpus         = 2
+instance_memory_in_gbs = 12
+
+ssh_public_key_path = "~/.ssh/id_ed25519.pub"
+# Restrinja ao seu IP público atual (/32), ex.: curl -s ifconfig.me
+ssh_allowed_cidr    = "203.0.113.10/32"
