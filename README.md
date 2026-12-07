@@ -1,9 +1,10 @@
 # M4 Crypto Miner
 
-Automated cryptocurrency mining orchestrator, Apple Silicon M4 thermal/power guard, unMineable (`SOL` / `USDT`) payout reconciler, native macOS Menu Bar widget, and hardened OCI Always Free control-plane.
+Multi-node cryptocurrency mining orchestrator combining a **Mac Mini M4 Hub** (`mac_mini_m4`, macOS ARM64) and an **AOKZOE A1 Pro Windows 11 Satellite** (`aokzoe_a1_pro`, packaged as `CryptoMiner.exe`), with a 5-view matte-dark Web Dashboard (`:8787`), unMineable (`SOL` / `USDT`) payout reconciliation, native macOS Menu Bar widget, and hardened OCI Always Free control-plane.
 
 > **Compliance & Financial Safety Guardrails**
-> - **100% Local Mining on Mac Mini M4:** Hashing (`xmrig` ARM64 RandomX `rx/0` over TLS) runs exclusively on your local Mac Mini M4. **Never** run crypto mining workloads on Oracle Cloud Infrastructure (OCI); the OCI VM hosts only the remote observability control-plane and encrypted ledger backup bucket.
+> - **100% Local Mining on User Hardware (Mac Mini M4 & AOKZOE A1 Pro):** Hashing (`xmrig` on macOS/Windows and optional `SRBMiner-MULTI` OpenCL on Radeon 780M) runs exclusively on your local machines. **Never** run crypto mining workloads on Oracle Cloud Infrastructure (OCI); the OCI VM hosts only the remote observability control-plane and encrypted ledger backup bucket.
+> - **Centralized Hub Reconciliation:** Only the Hub (`mac_mini_m4`) holds Binance Read-Only credentials and polls unMineable/Binance APIs; Windows Satellites (`ROLE=satellite`) never store or invoke exchange keys.
 > - **Binance XMR Delisting Guard:** Binance delisted Monero (`XMR`) in February 2024. The system enforces pre-flight address Regex validation (`Base58` for `SOL`, `0x...` EVM for `USDT` on `BSC`/BEP20 or `MATIC`/Polygon) and blocks `XMR -> Binance` configurations at startup.
 > - **Strict Read-Only Exchange Key:** Startup refuses any Binance API key with `enableWithdrawals`, `enableSpotAndMarginTrading`, `enableFutures`, or transfer permissions enabled — only `Enable Reading` is permitted.
 
@@ -11,8 +12,15 @@ Automated cryptocurrency mining orchestrator, Apple Silicon M4 thermal/power gua
 
 ## Visual Preview
 
-### Live Web Dashboard (`http://127.0.0.1:8765` & OCI HTTPS Control-Plane)
-![M4 Crypto Miner Live Dashboard](docs/images/dashboard.png)
+### Consolidated Hub Dashboard (`http://127.0.0.1:8787` & OCI HTTPS Control-Plane)
+The Hub dashboard uses a matte charcoal/emerald 5-view SPA (`Dashboard`, `Mining Tracker`, `Pool Explorer`, `History`, `Assistant`) served 100% locally under strict `Content-Security-Policy` (`script-src 'self'`), with live `USD`/`BRL` currency switching and cached Binance Spot market quotes (`/api/v1/market`).
+
+![Crypto Miner Hub Dashboard](docs/images/dashboard.png)
+
+### Mining Tracker — Live Multi-Node Fleet (`mac_mini_m4` + `aokzoe_a1_pro`)
+Real-time comparative fleet table (`GET /api/cluster`) alongside separated per-worker `Hashrate (H/s)` and `SoC Temp / Power` SVG curves:
+
+![Mining Tracker Fleet & Curves](docs/images/mining-tracker.png)
 
 ### Native macOS Menu Bar Widget (`M4MinerWidget.app`)
 ![M4MinerWidget Menu Bar Popover](docs/images/widget-popover.png)
@@ -28,8 +36,8 @@ flowchart LR
         TELEM["Telemetry Providers<br/>macmon pipe + pmset -g therm"]
         ORCH["m4miner Orchestrator<br/>Thermal Hysteresis + Watchdog"]
         SQLITE["SQLite WAL Ledger<br/>telemetry / payouts / audits"]
-        KEYCHAIN["macOS Keychain<br/>BINANCE_* / CONTROL_PLANE_TOKEN"]
-        LOCALUI["FastAPI Dashboard<br/>127.0.0.1:8765"]
+        KEYCHAIN["macOS Keychain<br/>BINANCE_* / CONTROL_PLANE_TOKEN / NODE_TOKEN"]
+        LOCALUI["Hub FastAPI Dashboard<br/>127.0.0.1:8787 (5-View SPA)"]
         WIDGET["M4MinerWidget.app<br/>SwiftUI MenuBarExtra"]
     end
 
@@ -60,14 +68,14 @@ flowchart LR
 
 ### Repository Structure
 
-- **`src/m4miner/config.py`**: Pydantic v2 strict models (`1 <= threads <= 10`, `--cpu-max-threads-hint`, thermal hysteresis `resume < max < critical`, Base58/EVM pre-flight regex, delisted-coin guard).
-- **`src/m4miner/security/secrets.py`**: macOS Keychain (`security` CLI via argv list), `.env` fallback, and `SecretRedactingFilter`.
+- **`src/m4miner/config.py`**: Pydantic v2 strict models (`1 <= threads <= 32`, `ClusterConfig`, `WindowsHardwareConfig`, thermal hysteresis `resume < max < critical`, Base58/EVM pre-flight regex, delisted-coin guard).
+- **`src/m4miner/security/secrets.py`**: macOS Keychain (`security` CLI via argv list), Windows Credential Manager via `keyring`, `.env` fallback, and `SecretRedactingFilter` (including `X-Node-Token`).
 - **`src/m4miner/adapters/miner/`**: `MinerAdapter` ABC, `XMRigAdapter` (ephemeral loopback HTTP access token, TLS Stratum formatting `COIN:ADDRESS.WORKER#REF_CODE`), and `SimulatedMinerAdapter`.
 - **`src/m4miner/adapters/telemetry/macos.py`**: Rootless Apple Silicon telemetry via `macmon pipe -s 1` (null-safe for M4 sensors), `pmset -g therm` throttling detection, and optional `powermetrics`.
 - **`src/m4miner/adapters/pool/`**: `UnmineableAdapter` (v4 summary, stats, payments), `MoneroOceanAdapter`, `TwoMinersAdapter`, and `ZergpoolAdapter`.
 - **`src/m4miner/adapters/exchange/binance.py`**: Signed Binance Wallet SAPI client verifying strict Read-Only permissions, `depositEnable`, `payout_threshold >= depositDust`, address/memo match, and TXID reconciliation (`/sapi/v1/capital/deposit/hisrec`).
 - **`src/m4miner/core/`**: SQLite WAL `Ledger`, `ThermalController`, `Scheduler`, and `Orchestrator` (auto-payout balance-drop detection, share-rejection watchdog, exponential backoff).
-- **`src/m4miner/observability/`**: Hardened FastAPI dashboard/control-plane (`BodySizeLimitMiddleware` 1 MiB -> `413`, `RateLimitMiddleware` -> `429`, `CSP` `script-src 'self'`, `HSTS`, `/docs` disabled in production, live SVG charts via `static/dashboard.js`) + macOS/Telegram/Discord notifiers.
+- **`src/m4miner/observability/`**: Hardened FastAPI dashboard/control-plane (`BodySizeLimitMiddleware` 1 MiB -> `413`, `RateLimitMiddleware` -> `429`, `CSP` `script-src 'self'`, `HSTS`, `/docs` disabled in production, `/api/cluster` multi-worker aggregation, `/api/v1/market` cached spot ticker, matte dark/emerald 5-view SPA via `static/dashboard.css` + `static/dashboard.js`) + macOS/Windows/Telegram/Discord notifiers.
 - **`macos-widget/`**: Native SwiftUI Menu Bar popover (`M4MinerWidget.app`) with live `Canvas` sparkline, M4 vitals, payout progress, and Keychain-authenticated pause/resume controls.
 - **`src/m4miner/cluster/` & `src/m4miner/windows/`**: Hub (`:8787`) & Satellite (`:8788`) fleet orchestration, `RyzenAdjController`, `WindowsDisplayController`, `run_windows_preflight`, `WindowsTelemetryProvider` (LibreHardwareMonitor WMI + `GetSystemPowerStatus`), and `SRBMinerAdapter` for Radeon 780M iGPU.
 - **`windows/`**: PyInstaller `--onefile` build spec (`windows/packaging/CryptoMiner.spec`), UAC `requireAdministrator` manifest (`app.manifest`), Task Scheduler XML (`CryptoMinerTask.xml`), and PowerShell deployment/firewall scripts (`windows/scripts/`).
@@ -120,15 +128,23 @@ flowchart LR
   ```
 
 ### Installing & Running Satellite Mode on AOKZOE A1 Pro
-1. Prepare `C:\CryptoMiner`, `ROLE=satellite`, Huge Pages, and scoped Defender exclusion (elevated PowerShell):
+1. Generate a shared 64-char hex `NODE_TOKEN` in PowerShell:
+   ```powershell
+   $b = New-Object byte[] 32
+   [System.Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($b)
+   ($b | ForEach-Object ToString x2) -join ''
+   ```
+2. Prepare `C:\CryptoMiner`, `ROLE=satellite`, Huge Pages, and scoped Defender exclusion (elevated PowerShell):
    ```powershell
    .\windows\scripts\setup_windows.ps1 -InstallDir C:\CryptoMiner -GrantHugePages -ConfigureDefenderExclusion
    ```
-2. Register the AC-only, `HighestAvailable` logon task (`windows/packaging/CryptoMinerTask.xml`) and apply the LAN-only firewall rule (`TCP 8788`, `-Profile Private -RemoteAddress LocalSubnet`):
+3. Switch the Windows network profile to `Private`, apply the LAN-only firewall rule (`TCP 8788`, `-Profile Private -RemoteAddress LocalSubnet`), and register the AC-only `HighestAvailable` logon task (`windows/packaging/CryptoMinerTask.xml`):
    ```powershell
+   Get-NetConnectionProfile | Set-NetConnectionProfile -NetworkCategory Private
    .\windows\scripts\install_task_scheduler.ps1 -InstallDir C:\CryptoMiner
    ```
-   *(Note: Task Scheduler with `InteractiveToken` is preferred over NSSM Session 0 services because Session 0 lacks interactive DPAPI Windows Credential Manager access and desktop `PostMessageW` display-off control.)*
+   *(Optional telemetry note: keep **LibreHardwareMonitor** running as Administrator with WMI/Remote Server enabled so the AOKZOE reports live `Tctl` temperature and `Watts` alongside hashrate and battery %.)*
+   *(Task Scheduler with `InteractiveToken` is preferred over NSSM Session 0 services because Session 0 lacks interactive DPAPI Windows Credential Manager access and desktop `PostMessageW` display-off control.)*
 
 ### Shared `.env` Configuration (Hub & Satellite)
 Use `.env.example` as the shared template on both hosts (secrets can also live in macOS Keychain or Windows Credential Manager via `keyring`):
@@ -146,6 +162,16 @@ WORKER_NAME=aokzoe_a1_pro
 SATELLITE_PORT=8788
 NODE_TOKEN=<same-shared-64-hex-token>
 ```
+
+---
+
+## Dashboard Views Overview
+
+- **`Dashboard`:** Combined fleet hashrate, fleet online count (`2/2 nodes online`), thermal/power status, pool unpaid progress bar, `Your Mining` (`24h / 7d / 30d`), `Profitability` (`Revenue`, `Electricity`, `Net Profit`), and `Market & Efficiency` (`USD` / `BRL` / `24h Change` / `H/s/W`).
+- **`Mining Tracker`:** Real-time Hub + Satellite comparison table (`mac_mini_m4` & `aokzoe_a1_pro`) and separated multi-worker SVG charts (`Hashrate` & `SoC Temp / Power`).
+- **`Pool Explorer`:** unMineable v4 stats, horizontal `Worker Distribution` bars, `Expected at Your Hashrate`, live pool workers, and `Conciliated Payouts` (Binance Read-Only).
+- **`History`:** SQLite watchdog/security audit feed, reward summary, bucketed hashrate timeline bars, and daily/weekly/monthly/auto-payout ETA projections.
+- **`Assistant`:** Editable setup inputs (`Hashrate`, `Power`, electricity `kWh` in `USD`/`BRL`, `Pool Fee`, optional hardware cost) persisted in `localStorage`, paired with live break-even, `#REF_CODE`, and fleet health analysis.
 
 ---
 
@@ -174,8 +200,10 @@ By default, `launchd/com.m4miner.orchestrator.plist` runs with `ProcessType = Ba
 ## Workspace Skills (`.agents/skills/`)
 
 - **`apple-silicon-miner-bench`**: Benchmark RandomX thread sweeps (`4`, `6`, `8` with `--cpu-max-threads-hint=75`), SoC temperature, Watts, and `H/s/W` efficiency on Apple M4.
-- **`unmineable-pool-tracker`**: Query unMineable v4 stats, `#REF_CODE` formatting, pending balance %, and balance-drop auto-payout triggers.
-- **`binance-deposit-reconciler`**: Pre-flight Base58/EVM regex checks, Read-Only API key enforcement, `depositEnable`/`depositDust` checks, and TXID reconciliation.
+- **`amd-7840u-tuning-bench`**: Huge Pages, Zen 4 MSR tweaks (with Windows 11 HVCI fallback), `RyzenAdj` 25W/28W/30W TDP profiles, 8 vs 12 vs 16 thread sweeps, Radeon 780M OpenCL, and LHM WMI telemetry.
+- **`windows-exe-packager-qa`**: Validate PyInstaller `.spec`, UAC `requireAdministrator` manifest, Task Scheduler XML, SHA-pinned `windows-latest` CI, and LAN-only port `8788` firewall rules.
+- **`unmineable-pool-tracker`**: Query unMineable v4 multi-worker/multi-algorithm telemetry (`mac_mini_m4` + `aokzoe_a1_pro`), `#REF_CODE` formatting, pending balance %, and `24h/7d/30d` rewarded stats.
+- **`binance-deposit-reconciler`**: Pre-flight Base58/EVM regex checks, strict Read-Only API key enforcement (centralized on Hub), `depositEnable`/`depositDust` checks, and TXID reconciliation.
 - **`mining-pool-orchestrator`**: Multi-pool telemetry normalization (`unMineable`, `Zergpool`, `MoneroOcean`, `2Miners`, `HeroMiners`).
 - **`exchange-payout-automation`**: Exchange deposit readiness and dust-threshold validation.
 - **`miner-watchdog-qa`**: Automated pytest fault simulations, static security gating, and macOS `launchd` plist validation.
@@ -202,6 +230,7 @@ By default, `launchd/com.m4miner.orchestrator.plist` runs with `ProcessType = Ba
    m4miner keychain-set BINANCE_API_KEY
    m4miner keychain-set BINANCE_API_SECRET
    m4miner keychain-set CONTROL_PLANE_TOKEN
+   m4miner keychain-set NODE_TOKEN
    ```
 
 4. **Validate Binance deposit target before mining:**
@@ -209,23 +238,24 @@ By default, `launchd/com.m4miner.orchestrator.plist` runs with `ProcessType = Ba
    m4miner validate-exchange --config config/settings.yaml
    ```
 
-5. **Run interactively (dry-run simulation or real XMRig):**
+5. **Run interactively (dry-run simulation or Hub/XMRig):**
    ```bash
    m4miner run --dry-run
-   # or with real XMRig:
+   # or with real XMRig (Hub on :8787):
    m4miner run --config config/settings.yaml
    ```
-   Open the local dashboard at `http://127.0.0.1:8765`.
+   Open the consolidated Hub dashboard at `http://127.0.0.1:8787`.
 
 ---
 
 ## Native macOS Menu Bar Widget
 
-Build and launch `M4MinerWidget.app` in the top-right macOS menu bar:
+Build and launch `M4MinerWidget.app` in the top-right macOS menu bar (pointing it to Hub port `8787`):
 
 ```bash
 chmod +x scripts/build_widget.sh
 ./scripts/build_widget.sh
+defaults write com.m4miner.widget m4miner.endpoint "http://127.0.0.1:8787"
 open macos-widget/build/M4MinerWidget.app
 ```
 
@@ -297,7 +327,7 @@ See [docs/oci-always-free-deploy.md](docs/oci-always-free-deploy.md) for the ful
 
 ## Testing & Continuous Security Audit
 
-Run the full automated verification gate (Ruff, Bandit, Pytest chaos/mock suite, `plutil -lint`, Git secret hygiene, Terraform `fmt`/`validate`, Docker Compose validation, Checkov, and Trivy):
+Run the full automated 15-gate verification suite (Ruff, Bandit, 75 Pytest chaos/mock tests, `plutil -lint`, Windows PyInstaller/UAC/CI spec verification, Git secret hygiene, Terraform `fmt`/`validate`, Docker Compose validation, Checkov, and Trivy):
 
 ```bash
 ./scripts/security-audit.sh --strict
