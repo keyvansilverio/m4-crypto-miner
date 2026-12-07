@@ -85,14 +85,18 @@ else
   record_skip "Python Full QA Suite (pytest)" "pytest not installed"
 fi
 
-# 2. macOS launchd Plist Validation
-if [[ -f "${ROOT_DIR}/launchd/com.m4miner.orchestrator.plist" ]]; then
-  if command -v plutil >/dev/null 2>&1; then
-    run_step "macOS launchd Plist (plutil -lint)" "${ROOT_DIR}" \
-      plutil -lint launchd/com.m4miner.orchestrator.plist
-  else
-    record_skip "macOS launchd Plist (plutil -lint)" "plutil not installed"
-  fi
+# 2. macOS launchd & Widget Plist Validation
+if command -v plutil >/dev/null 2>&1; then
+  for plist in \
+    "launchd/com.m4miner.orchestrator.plist" \
+    "launchd/com.m4miner.widget.plist" \
+    "macos-widget/Info.plist"; do
+    if [[ -f "${ROOT_DIR}/${plist}" ]]; then
+      run_step "macOS Plist (${plist})" "${ROOT_DIR}" plutil -lint "${plist}"
+    fi
+  done
+else
+  record_skip "macOS Plist (plutil -lint)" "plutil not installed"
 fi
 
 # 3. Git Secrets & Sensitive Files Hygiene

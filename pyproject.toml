@@ -37,6 +37,9 @@ m4miner = "m4miner.cli:app"
 where = ["src"]
 include = ["m4miner*"]
 
+[tool.setuptools.package-data]
+"m4miner.observability" = ["static/*.js"]
+
 [tool.ruff]
 line-length = 100
 target-version = "py312"

@@ -30,3 +30,7 @@ config/settings.yaml
 data/
 logs/
 .DS_Store
+
+# SwiftPM / macOS Widget build artifacts
+macos-widget/.build/
+macos-widget/build/

@@ -61,14 +61,14 @@ All checks executed locally against `/Volumes/Keyvan_500GB_m2/m4-crypto-miner`:
 
 | Tool / Gate | Command | Observed Result |
 | :--- | :--- | :--- |
-| **Pytest QA Suite** | `.venv/bin/pytest -v` | **46 passed**, 0 failed |
+| **Pytest QA Suite** | `.venv/bin/pytest -v` | **47 passed**, 0 failed |
 | **Ruff Linter** | `.venv/bin/ruff check src tests` | **All checks passed!** (0 errors) |
-| **Bandit SAST** | `.venv/bin/bandit -r src -ll` | **No issues identified** (0 Medium/High across 3,546 LOC) |
-| **launchd Plist** | `plutil -lint launchd/com.m4miner.orchestrator.plist` | **OK** |
+| **Bandit SAST** | `.venv/bin/bandit -r src -ll` | **No issues identified** (0 Medium/High across 3,683 LOC) |
+| **macOS Plists** | `plutil -lint launchd/*.plist macos-widget/Info.plist` | **OK** (3/3 valid) |
 | **Terraform Format** | `terraform -chdir=infra/oci/terraform fmt -check` | **Exit 0** (clean) |
 | **Terraform Validate** | `terraform -chdir=infra/oci/terraform validate` | **Success! The configuration is valid.** |
 | **Checkov (Terraform)** | `checkov -d infra/oci/terraform --compact --quiet` | **Passed: 11, Failed: 0, Skipped: 1** (`CKV_OCI_9`) |
 | **Checkov (CI/CD)** | `checkov -d .github/workflows --compact --quiet` | **Passed: 83, Failed: 0, Skipped: 0** |
 | **Trivy Config (IaC)** | `trivy config infra --severity HIGH,CRITICAL` | **0 misconfigurations** (`control-plane.Dockerfile`: 0, `oci/terraform`: 0) |
 | **Trivy FS Scan** | `trivy fs --scanners vuln,misconfig,secret --skip-dirs .venv --skip-dirs infra/oci/terraform/.terraform --severity HIGH,CRITICAL .` | **0 vulnerabilities, 0 misconfigurations, 0 secrets** |
-| **Consolidated Gate** | `./scripts/security-audit.sh` | **PASS: 12 \| FAIL: 0 \| SKIP: 0** |
+| **Consolidated Gate** | `./scripts/security-audit.sh` | **PASS: 14 \| FAIL: 0 \| SKIP: 0** |

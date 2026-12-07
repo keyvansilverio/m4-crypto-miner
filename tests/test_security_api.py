@@ -137,6 +137,11 @@ def test_dashboard_html_escapes_xss(tmp_path: Path) -> None:
         status="credited",
         exchange_status_code=1,
     )
+    db.record_audit_event(
+        event_type="xss_probe",
+        severity="warning",
+        message="<svg onload=alert(3)>",
+    )
     client = _make_client(tmp_path, ledger=db)
     headers = {"Authorization": "Bearer test-control-plane-token-32chars-ok"}
     resp = client.post(
@@ -162,5 +167,48 @@ def test_dashboard_html_escapes_xss(tmp_path: Path) -> None:
     assert "&lt;script&gt;alert(1)&lt;/script&gt;" in html_resp.text
     assert "<img src=x onerror=alert(2)>" not in html_resp.text
     assert "&lt;img src=x onerror=alert(2)&gt;" in html_resp.text
+    assert "<svg onload=alert(3)>" not in html_resp.text
+    assert "&lt;svg onload=alert(3)&gt;" in html_resp.text
     assert "50.0%" in html_resp.text
     assert "Conciliated Payouts" in html_resp.text
+    assert 'id="chart-hashrate"' in html_resp.text
+    assert 'id="chart-thermal"' in html_resp.text
+    assert "/static/dashboard.js" in html_resp.text
+
+
+def test_history_and_static_dashboard_js(tmp_path: Path) -> None:
+    db = Ledger(tmp_path / "history.db")
+    db.record_telemetry(
+        hashrate_hs=3800.0,
+        threads=6,
+        cpu_temp_c=68.0,
+        gpu_temp_c=61.0,
+        package_power_watts=21.0,
+        thermal_state="NORMAL",
+        recorded_at=1000.0,
+    )
+    db.record_telemetry(
+        hashrate_hs=4050.0,
+        threads=6,
+        cpu_temp_c=71.0,
+        gpu_temp_c=63.0,
+        package_power_watts=23.0,
+        thermal_state="NORMAL",
+        recorded_at=1005.0,
+    )
+    client = _make_client(tmp_path, ledger=db)
+
+    hist = client.get("/api/v1/history?limit=10")
+    assert hist.status_code == 200
+    samples = hist.json()["samples"]
+    assert len(samples) == 2
+    assert samples[0]["recorded_at"] < samples[1]["recorded_at"]
+    assert samples[1]["hashrate_hs"] == 4050.0
+
+    assert client.get("/api/v1/history?limit=0").status_code == 422
+
+    js = client.get("/static/dashboard.js")
+    assert js.status_code == 200
+    assert "javascript" in js.headers["content-type"]
+    assert js.headers["Cache-Control"] == "no-store"
+    assert "renderHashrateSvg" in js.text

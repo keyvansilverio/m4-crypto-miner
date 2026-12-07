@@ -6,10 +6,11 @@ import html
 import secrets
 import time
 from collections import defaultdict, deque
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from fastapi import Depends, FastAPI, Header, HTTPException, Request, Response, status
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, Response, status
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from pydantic import BaseModel, Field
 from starlette.middleware.base import BaseHTTPMiddleware
 
@@ -19,6 +20,7 @@ if TYPE_CHECKING:
     from m4miner.core.orchestrator import Orchestrator
 
 MAX_BODY_BYTES = 1 * 1024 * 1024  # 1 MiB
+_STATIC_DIR = Path(__file__).resolve().parent / "static"
 
 
 class BodySizeLimitMiddleware(BaseHTTPMiddleware):
@@ -120,6 +122,7 @@ def _render_dashboard_html(
     snapshot: dict[str, Any],
     summary: dict[str, Any],
     recent_payouts: list[dict[str, Any]] | None = None,
+    recent_audits: list[dict[str, Any]] | None = None,
 ) -> str:
     miner = snapshot.get("miner") or {}
     hw = snapshot.get("hardware") or {}
@@ -132,6 +135,8 @@ def _render_dashboard_html(
     )
     hashrate = float(miner.get("hashrate_hs") or 0.0)
     threads = int(miner.get("threads") or 0)
+    accepted_shares = int(miner.get("accepted_shares") or 0)
+    rejected_shares = int(miner.get("rejected_shares") or 0)
     cpu_temp = hw.get("cpu_temp_c")
     pkg_watts = hw.get("package_power_watts")
     unpaid = float(pool.get("unpaid_balance") or 0.0)
@@ -159,115 +164,236 @@ def _render_dashboard_html(
         r_amt = f"{float(row.get('amount') or 0.0):.6f}"
         r_status = html.escape(str(row.get("status") or "-"))
         r_txid = html.escape(str(row.get("txid") or "-"))
-        r_seen = html.escape(str(row.get("first_seen_at") or "-"))
+        r_seen = html.escape(str(row.get("pool_seen_at") or "-"))
         payout_rows_html += (
             f"<tr><td>{r_coin}/{r_net}</td><td>{r_amt}</td>"
             f"<td>{r_status}</td><td><code>{r_txid}</code></td><td>{r_seen}</td></tr>"
         )
     if not payout_rows_html:
         payout_rows_html = (
-            '<tr><td colspan="5" style="color:#94a3b8">No conciliated payouts recorded yet.'
-            "</td></tr>"
+            '<tr><td colspan="5" class="muted">'
+            "No conciliated payouts recorded yet.</td></tr>"
         )
+
+    audit_items_html = ""
+    for item in (recent_audits or [])[:8]:
+        a_sev = html.escape(str(item.get("severity") or "INFO"))
+        a_type = html.escape(str(item.get("event_type") or "event"))
+        a_msg = html.escape(str(item.get("message") or ""))
+        audit_items_html += (
+            f'<li><span class="audit-sev">[{a_sev}]</span> '
+            f"{a_type}: {a_msg}</li>"
+        )
+    if not audit_items_html:
+        audit_items_html = '<li class="muted">No audit events recorded yet.</li>'
 
     return f"""<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="utf-8" />
-  <meta http-equiv="refresh" content="15" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>M4 Crypto Miner Control Plane</title>
-    <style>
-      body {{
-        font-family: -apple-system, BlinkMacSystemFont, sans-serif;
-        background: #0f172a;
-        color: #e2e8f0;
-        margin: 2rem;
-      }}
-      h1 {{ font-size: 1.5rem; margin-bottom: 0.25rem; }}
-      h2 {{ font-size: 1.1rem; margin-top: 2rem; margin-bottom: 0.75rem; }}
-      .sub {{ color: #94a3b8; margin-bottom: 1.5rem; font-size: 0.9rem; }}
-      .grid {{
-        display: grid;
-        grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
-        gap: 1rem;
-      }}
-      .card {{
-        background: #1e293b;
-        border: 1px solid #334155;
-        border-radius: 10px;
-        padding: 1rem;
-      }}
-      .label {{ font-size: 0.75rem; text-transform: uppercase; color: #94a3b8; }}
-      .val {{ font-size: 1.4rem; font-weight: 700; margin-top: 0.35rem; }}
-      .bar {{ background: #0f172a; border-radius: 6px; height: 8px; margin-top: 0.5rem; }}
-      .bar-fill {{ background: #22c55e; height: 8px; border-radius: 6px; }}
-      table {{
-        width: 100%;
-        border-collapse: collapse;
-        background: #1e293b;
-        border: 1px solid #334155;
-        border-radius: 10px;
-        overflow: hidden;
-      }}
-      th, td {{
-        padding: 0.65rem 0.85rem;
-        text-align: left;
-        border-bottom: 1px solid #334155;
-        font-size: 0.875rem;
-      }}
-      th {{ color: #94a3b8; font-weight: 600; }}
-    </style>
-  </head>
-  <body>
-    <h1>M4 Crypto Miner — {worker_name}</h1>
-    <div class="sub">Control-Plane Observability (Auto-refreshes every 15s)</div>
+  <style>
+    :root {{
+      --bg: #070b14;
+      --card: rgba(17, 24, 39, 0.88);
+      --border: rgba(148, 163, 184, 0.16);
+      --text: #f1f5f9;
+      --muted: #94a3b8;
+      --accent: #34d399;
+      --blue: #38bdf8;
+    }}
+    * {{ box-sizing: border-box; }}
+    body {{
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif;
+      background: radial-gradient(circle at 80% 100%, #102a4c 0%, var(--bg) 58%);
+      color: var(--text);
+      margin: 0;
+      padding: 2rem;
+      min-height: 100vh;
+    }}
+    .wrap {{ max-width: 1180px; margin: 0 auto; }}
+    .topbar {{
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 1rem;
+      margin-bottom: 1.5rem;
+    }}
+    h1 {{ font-size: 1.55rem; margin: 0; letter-spacing: -0.02em; }}
+    h2 {{ font-size: 1.05rem; margin: 0 0 0.75rem 0; color: #e2e8f0; }}
+    .sub {{ color: var(--muted); font-size: 0.875rem; margin-top: 0.25rem; }}
+    .actions {{ display: flex; gap: 0.5rem; align-items: center; flex-wrap: wrap; }}
+    .btn {{
+      border: 1px solid var(--border);
+      background: rgba(30, 41, 59, 0.9);
+      color: var(--text);
+      border-radius: 999px;
+      padding: 0.5rem 1rem;
+      font-size: 0.85rem;
+      font-weight: 600;
+      cursor: pointer;
+    }}
+    .btn:hover {{ background: rgba(51, 65, 85, 0.95); }}
+    .grid {{
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+      gap: 1rem;
+    }}
+    .charts {{
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(360px, 1fr));
+      gap: 1rem;
+      margin-top: 1.25rem;
+    }}
+    .card {{
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 1.05rem 1.15rem;
+      backdrop-filter: blur(12px);
+    }}
+    .label {{
+      font-size: 0.72rem;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: var(--muted);
+    }}
+    .val {{ font-size: 1.32rem; font-weight: 700; margin-top: 0.35rem; }}
+    .meta {{ color: var(--muted); font-size: 0.8rem; margin-top: 0.25rem; }}
+    .bar {{
+      background: #0f172a;
+      border-radius: 999px;
+      height: 8px;
+      margin-top: 0.55rem;
+      overflow: hidden;
+    }}
+    .bar-fill {{
+      background: linear-gradient(90deg, var(--blue), var(--accent));
+      height: 8px;
+      border-radius: 999px;
+    }}
+    .chart-head {{
+      display: flex;
+      justify-content: space-between;
+      align-items: baseline;
+      margin-bottom: 0.5rem;
+    }}
+    svg.chart {{ width: 100%; height: 180px; display: block; }}
+    .section {{ margin-top: 1.25rem; }}
+    table {{
+      width: 100%;
+      border-collapse: collapse;
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      overflow: hidden;
+    }}
+    th, td {{
+      padding: 0.7rem 0.9rem;
+      text-align: left;
+      border-bottom: 1px solid var(--border);
+      font-size: 0.85rem;
+    }}
+    th {{ color: var(--muted); font-weight: 600; }}
+    .muted {{ color: var(--muted); }}
+    ul.audits {{ list-style: none; padding: 0; margin: 0; display: grid; gap: 0.5rem; }}
+    ul.audits li {{ font-size: 0.85rem; color: #cbd5e1; }}
+    .audit-sev {{ color: var(--blue); font-weight: 600; font-size: 0.78rem; }}
+  </style>
+  <script src="/static/dashboard.js" defer></script>
+</head>
+<body>
+  <div class="wrap">
+    <div class="topbar">
+      <div>
+        <h1>M4 Crypto Miner — {worker_name}</h1>
+        <div class="sub" id="last-sync">Control-Plane Observability (Live refresh 5s)</div>
+      </div>
+      <div class="actions">
+        <button class="btn" id="btn-pause" type="button">Pausar</button>
+        <button class="btn" id="btn-resume" type="button">Retomar</button>
+        <span class="sub" id="control-msg"></span>
+      </div>
+    </div>
+
     <div class="grid">
       <div class="card">
         <div class="label">Miner State</div>
-        <div class="val">{html.escape(running_badge)}</div>
+        <div class="val" id="kpi-state">{html.escape(running_badge)}</div>
+        <div class="meta" id="kpi-shares">{accepted_shares} ok / {rejected_shares} rej</div>
       </div>
       <div class="card">
         <div class="label">Hashrate</div>
-        <div class="val">{hashrate:,.1f} H/s ({threads}T)</div>
+        <div class="val" id="kpi-hashrate">{hashrate:,.1f} H/s ({threads}T)</div>
+        <div class="meta">RandomX ARM64 (rx/0)</div>
       </div>
       <div class="card">
         <div class="label">Thermal State</div>
-        <div class="val">{thermal_state}</div>
-      </div>
-      <div class="card">
-        <div class="label">SoC Temp / Power</div>
-        <div class="val">{html.escape(temp_str)} / {html.escape(watts_str)}</div>
+        <div class="val" id="kpi-thermal-state">{thermal_state}</div>
+        <div class="meta" id="kpi-temp-power">
+          {html.escape(temp_str)} / {html.escape(watts_str)}
+        </div>
       </div>
       <div class="card">
         <div class="label">Efficiency</div>
-        <div class="val">{html.escape(eff_str)}</div>
+        <div class="val" id="kpi-efficiency">{html.escape(eff_str)}</div>
+        <div class="meta">Samples: <span id="kpi-samples">{samples}</span></div>
       </div>
       <div class="card">
         <div class="label">Pool Unpaid ({coin})</div>
-        <div class="val">{unpaid:.6f} / {threshold:.6f} ({progress_pct:.1f}%)</div>
-        <div class="bar"><div class="bar-fill" style="width: {progress_pct:.1f}%"></div></div>
-      </div>
-      <div class="card">
-        <div class="label">Ledger Samples</div>
-        <div class="val">{samples}</div>
+        <div class="val" id="kpi-unpaid">{unpaid:.6f} / {threshold:.6f} ({progress_pct:.1f}%)</div>
+        <div class="bar">
+          <div class="bar-fill" id="payout-bar-fill" style="width: {progress_pct:.1f}%"></div>
+        </div>
       </div>
     </div>
-    <h2>Conciliated Payouts (Pool -> Binance)</h2>
-    <table>
-      <thead>
-        <tr>
-          <th>Coin / Network</th>
-          <th>Amount</th>
-          <th>Status</th>
-          <th>TXID</th>
-          <th>First Seen</th>
-        </tr>
-      </thead>
-      <tbody>
-        {payout_rows_html}
-      </tbody>
-    </table>
+
+    <div class="charts">
+      <div class="card">
+        <div class="chart-head">
+          <h2>Hashrate (H/s)</h2>
+          <span class="meta" id="chart-hashrate-meta"></span>
+        </div>
+        <svg class="chart" id="chart-hashrate"
+          viewBox="0 0 600 180" preserveAspectRatio="none"></svg>
+      </div>
+      <div class="card">
+        <div class="chart-head">
+          <h2>SoC Temp (°C) &amp; Power (W)</h2>
+          <span class="meta" id="chart-thermal-meta"></span>
+        </div>
+        <svg class="chart" id="chart-thermal"
+          viewBox="0 0 600 180" preserveAspectRatio="none"></svg>
+      </div>
+    </div>
+
+    <div class="section">
+      <h2>Conciliated Payouts (Pool -> Binance)</h2>
+      <table>
+        <thead>
+          <tr>
+            <th>Coin / Network</th>
+            <th>Amount</th>
+            <th>Status</th>
+            <th>TXID</th>
+            <th>First Seen</th>
+          </tr>
+        </thead>
+        <tbody id="payouts-tbody">
+          {payout_rows_html}
+        </tbody>
+      </table>
+    </div>
+
+    <div class="section card">
+      <h2>Recent Watchdog &amp; Security Audits</h2>
+      <ul class="audits" id="audit-feed">
+        {audit_items_html}
+      </ul>
+    </div>
+  </div>
 </body>
 </html>"""
 
@@ -383,12 +509,29 @@ def create_app(
                 content={"status": "not_ready", "detail": "Ledger unavailable"},
             )
 
+    @app.get("/static/dashboard.js")
+    async def dashboard_js() -> FileResponse:
+        return FileResponse(
+            _STATIC_DIR / "dashboard.js",
+            media_type="application/javascript",
+            headers={"Cache-Control": "no-store"},
+        )
+
     @app.get("/", response_class=HTMLResponse)
     async def dashboard_home() -> HTMLResponse:
         snap = _current_snapshot()
         summary = ledger.get_summary()
         recent_payouts = ledger.get_payout_events(limit=20)
-        return HTMLResponse(content=_render_dashboard_html(snap, summary, recent_payouts))
+        recent_audits = ledger.get_audit_events(limit=10)
+        return HTMLResponse(
+            content=_render_dashboard_html(snap, summary, recent_payouts, recent_audits)
+        )
+
+    @app.get("/api/v1/history")
+    async def api_history(
+        limit: int = Query(default=120, ge=1, le=500),
+    ) -> dict[str, Any]:
+        return {"samples": ledger.get_recent_telemetry(limit=limit, chronological=True)}
 
     @app.get("/api/v1/status")
     async def api_status() -> dict[str, Any]:

@@ -142,13 +142,18 @@ class Ledger:
             )
             return int(cur.lastrowid or 0)
 
-    def get_recent_telemetry(self, limit: int = 100) -> list[dict[str, Any]]:
+    def get_recent_telemetry(
+        self, limit: int = 120, *, chronological: bool = False
+    ) -> list[dict[str, Any]]:
         with self._connect() as conn:
             rows = conn.execute(
                 "SELECT * FROM telemetry_samples ORDER BY recorded_at DESC, id DESC LIMIT ?",
                 (limit,),
             ).fetchall()
-        return [dict(r) for r in rows]
+        items = [dict(r) for r in rows]
+        if chronological:
+            items.reverse()
+        return items
 
     def upsert_payout_event(
         self,
