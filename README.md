@@ -73,6 +73,28 @@ flowchart LR
 
 ---
 
+## How Earnings & Payouts Work (unMineable -> Binance)
+
+Yes — **your mined earnings are sent directly to your Binance Spot account** with no intermediary wallet required, once the pool's minimum auto-payout threshold is reached:
+
+1. **Local Hashing (`XMRig` -> unMineable):** `XMRig` mines RandomX (`rx/0`) locally on the Mac Mini M4 and submits accepted shares over TLS (`stratum+ssl://rx.unmineable.com:443`) using the Stratum user format `COIN:BINANCE_DEPOSIT_ADDRESS.WORKER#REF_CODE`.
+2. **Pool Auto-Conversion (`unMineable`):** unMineable uses your Binance deposit address directly as your pool account identifier (no separate pool registration required) and continuously converts your RandomX shares into your chosen payout coin (`SOL` on Solana, or `USDT` on `BSC`/BEP20 or `MATIC`/Polygon).
+3. **Balance Accumulation & Minimum Threshold:** Earnings accumulate in unMineable's pending pool balance (`balance`) until reaching the minimum payout threshold (`0.05 SOL`, or `1.5 USDT` on `BSC`/`MATIC`). You can track real-time progress in the local/OCI dashboard, the macOS Menu Bar widget, or directly at `https://unmineable.com/coins/SOL/address/<YOUR_ADDRESS>`.
+   - **Fees:** unMineable charges **1.0%** by default, or **0.75%** when `pool.referral_code` (`#REF_CODE`) is configured (network transfer fee is included by unMineable).
+   - **Dust & Network Guardrail:** Before starting `XMRig`, `m4miner` verifies via Binance SAPI that `depositEnable == true` and `payout_threshold >= depositDust` (e.g., `0.05 SOL >= 0.00099 SOL`) so Binance never rejects or drops a payout as dust.
+4. **Automatic On-Chain Transfer to Binance:** As soon as `balance >= payout_threshold`, unMineable triggers an automatic on-chain transaction directly to your Binance deposit address.
+5. **Automated TXID Reconciliation (`m4miner` -> SQLite):** `Orchestrator` detects pending-balance drops (`auto_payout_detected`), retrieves the on-chain `TXID` from unMineable `/payments`, polls Binance's `/sapi/v1/capital/deposit/hisrec` until the deposit reaches `status = 1` or `6` (`credited`), and persists the audit trail in SQLite (`payout_events`) and the Dashboard table.
+
+### Strict Read-Only Exchange Boundary
+
+Your Binance API key is configured with **`Enable Reading` only** — `m4miner` **cannot** execute trades, internal transfers, or withdrawals on your Binance account. It only validates deposit readiness and confirms when pool payouts are credited.
+
+### macOS `launchd` Power & Hashrate Profile (`ProcessType`)
+
+By default, `launchd/com.m4miner.orchestrator.plist` runs with `ProcessType = Background`. On Apple Silicon, macOS schedules `Background` QoS processes primarily onto Efficiency cores — delivering whisper-quiet operation (~`600–700 H/s` at ~`2–3 W` and ~`45 °C`). If you want full Performance-core throughput (`~3,500–4,200 H/s` at ~`20–30 W`, automatically protected by `ThermalController`), switch `ProcessType` to `Standard` in `launchd/com.m4miner.orchestrator.plist` and re-run `./scripts/install_launchd.sh`.
+
+---
+
 ## Workspace Skills (`.agents/skills/`)
 
 - **`apple-silicon-miner-bench`**: Benchmark RandomX thread sweeps (`4`, `6`, `8` with `--cpu-max-threads-hint=75`), SoC temperature, Watts, and `H/s/W` efficiency on Apple M4.
